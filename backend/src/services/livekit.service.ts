@@ -61,21 +61,21 @@ export async function revokeMeetingAccessTokens(
     await roomService.createRoom({ name: roomName });
   }
 
+  const removalErrors: unknown[] = [];
   for (const identity of participantIdentities) {
     try {
       const revokeTokenTs = BigInt(Math.floor(Date.now() / 1000) + 1);
       await roomService.removeParticipant(roomName, identity, { revokeTokenTs });
     } catch (error) {
-      if (
-        error instanceof ServerError &&
-        error.status === 404 &&
-        error.code === 'not_found' &&
-        error.message === 'participant does not exist'
-      ) {
-        continue;
-      }
-      throw error;
+      removalErrors.push(error);
     }
+  }
+
+  if (removalErrors.length > 0) {
+    throw new AggregateError(
+      removalErrors,
+      `Failed to revoke LiveKit access for ${removalErrors.length} participant(s).`,
+    );
   }
 }
 

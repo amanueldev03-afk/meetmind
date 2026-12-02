@@ -27,7 +27,9 @@ export function requireGroupRole(allowedRoles: readonly GroupRole[]): RequestHan
       return;
     }
 
-    const groupIdCandidate = req.params.groupId ?? req.body?.groupId ?? req.query?.groupId;
+    const groupIdCandidate =
+      req.params.groupId ??
+      (req.method === 'GET' ? req.query?.groupId : req.body?.groupId ?? req.query?.groupId);
     const parsedGroupId = groupIdSchema.safeParse(groupIdCandidate);
     if (!parsedGroupId.success) {
       res.status(400).json({ error: 'Invalid group ID.' });

@@ -338,13 +338,13 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
           ${user.id},
           'ACCESS_DENIED_NOT_MEMBER',
           jsonb_build_object(
-            'meetingId', ${meeting.id},
-            'telegramUserId', ${user.telegramUserId}
+            'meetingId', ${meeting.id}::uuid,
+            'telegramUserId', ${user.telegramUserId}::text
           )
         FROM deleted_membership
         RETURNING "id"
       )
-      SELECT "id" FROM deleted_membership
+      SELECT group_id FROM deleted_membership
     `);
     res.status(403).json({ error: 'You must be a current Telegram group member to join.' });
     return;
@@ -381,7 +381,7 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       ),
     );
 
-  const admission = await reserveMeetingAdmission(meeting.id);
+  const admission = await reserveMeetingAdmission(meeting.id, user.id);
 
   if (!admission) {
     const [currentMeeting] = await db
@@ -421,16 +421,21 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     updatedAt: admission.updatedAt,
   };
 
+  let renewalTimer: ReturnType<typeof setInterval> | undefined;
   let resolveResponseFinished!: () => void;
+  const stopRenewals = () => {
+    if (renewalTimer !== undefined) {
+      clearInterval(renewalTimer);
+      renewalTimer = undefined;
+    }
+    resolveResponseFinished();
+  };
   const responseFinished = new Promise<void>((resolve) => {
     resolveResponseFinished = resolve;
   });
-  res.once('finish', resolveResponseFinished);
-  res.once('close', resolveResponseFinished);
+  res.once('finish', stopRenewals);
+  res.once('close', stopRenewals);
 
-  let renewalTimer: ReturnType<typeof setInterval> | undefined;
-  let renewalFailed = false;
-  let renewalError: unknown;
   let admissionCommitted = false;
   try {
     if (res.destroyed) {
@@ -441,16 +446,12 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       void renewMeetingAdmission(admission.id)
         .then((renewed) => {
           if (!renewed) {
-            renewalFailed = true;
-            renewalError = new Error(
-              `Meeting admission reservation ${admission.id} expired.`,
+            console.error(
+              `Meeting admission reservation ${admission.id} expired before renewal.`,
             );
-            console.error(renewalError);
           }
         })
         .catch((error: unknown) => {
-          renewalFailed = true;
-          renewalError = error;
           console.error(
             `Failed to renew meeting admission ${admission.id}:`,
             error,
@@ -478,23 +479,21 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       return;
     }
 
+    const isHost =
+      currentMembership.role === 'OWNER' || currentMembership.role === 'MANAGER';
     const token = await createMeetingAccessToken({
       roomName,
       participantIdentity: user.id,
       participantName: user.displayName,
-      isHost: currentMembership.role === 'OWNER' || currentMembership.role === 'MANAGER',
+      isHost,
     });
-
-    if (renewalFailed) {
-      throw renewalError;
-    }
 
     const tokenExpiresAt = new Date(Date.now() + meetingAccessTokenTtlMs + 60_000);
     if (res.destroyed || res.writableEnded) {
       return;
     }
 
-    if (!(await commitMeetingAdmission(admission.id, user.id, tokenExpiresAt))) {
+    if (!(await commitMeetingAdmission(admission.id, user.id, tokenExpiresAt, isHost))) {
       throw new Error(`Meeting admission reservation ${admission.id} expired.`);
     }
 
@@ -502,11 +501,9 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     res.json({ token, livekitUrl, meeting: omitAdmissionCount(activeMeeting) });
     await responseFinished;
   } finally {
-    if (renewalTimer !== undefined) {
-      clearInterval(renewalTimer);
-    }
-    res.off('finish', resolveResponseFinished);
-    res.off('close', resolveResponseFinished);
+    stopRenewals();
+    res.off('finish', stopRenewals);
+    res.off('close', stopRenewals);
     await releaseMeetingAdmission(admission.id, !admissionCommitted);
   }
 }
@@ -544,13 +541,19 @@ async function revokeAndDeleteMeetingRoom(
 
 export async function endMeeting(req: Request, res: Response): Promise<void> {
   const requestedMeeting = req.meeting!;
-  const endedAt = new Date();
+  const endRequestId = randomUUID();
   let endedMeeting = requestedMeeting;
   let shouldAnnounceEnded = false;
 
   if (requestedMeeting.status !== 'ENDED') {
-    const [updatedMeeting] = (
-      await db.execute<{
+    const [, transitionResult] = await db.batch([
+      db.execute(sql`
+        SELECT ${meetings.id}
+        FROM ${meetings}
+        WHERE ${meetings.id} = ${requestedMeeting.id}
+        FOR UPDATE
+      `),
+      db.execute<{
         id: string;
         groupId: string;
         title: string;
@@ -560,13 +563,17 @@ export async function endMeeting(req: Request, res: Response): Promise<void> {
         shutdownAt: string;
         updatedAt: string;
       }>(sql`
-        WITH ended_meeting AS (
+        WITH end_time AS MATERIALIZED (
+          SELECT clock_timestamp() AS ended_at
+        ),
+        ended_meeting AS (
           UPDATE ${meetings}
           SET
             status = 'ENDED',
-            ended_at = ${endedAt},
-            shutdown_at = COALESCE(${meetings.shutdownAt}, ${endedAt}),
-            updated_at = ${endedAt}
+            ended_at = end_time.ended_at,
+            shutdown_at = COALESCE(${meetings.shutdownAt}, end_time.ended_at),
+            updated_at = end_time.ended_at
+          FROM end_time
           WHERE
             ${meetings.id} = ${requestedMeeting.id}
             AND ${meetings.status} IN ('SCHEDULED', 'LIVE', 'ENDING', 'CANCELLED')
@@ -580,34 +587,43 @@ export async function endMeeting(req: Request, res: Response): Promise<void> {
             ${meetings.shutdownAt} AS "shutdownAt",
             ${meetings.updatedAt} AS "updatedAt"
         ),
-        closed_attendance AS (
-          UPDATE ${attendanceLogs} AS attendance
-          SET
-            "left_at" = ${endedAt},
-            "left_at_inferred" = true,
-            "duration_seconds" = GREATEST(
-              0,
-              FLOOR(EXTRACT(EPOCH FROM (${endedAt} - attendance."joined_at")))::int
-            )
-          FROM ended_meeting
-          WHERE
-            attendance."meeting_id" = ended_meeting.id
-            AND attendance."left_at" IS NULL
-          RETURNING attendance."id"
-        ),
         audit AS (
           INSERT INTO ${auditLogs} ("group_id", "actor_id", "action", "metadata")
           SELECT
             "groupId",
             ${req.user!.id},
             'MEETING_ENDED',
-            jsonb_build_object('meetingId', id)
+            jsonb_build_object('meetingId', id, 'endRequestId', ${endRequestId})
           FROM ended_meeting
           RETURNING "id"
         )
-        SELECT * FROM ended_meeting
-      `)
-    ).rows;
+        SELECT ended_meeting.* FROM ended_meeting CROSS JOIN audit
+      `),
+      db.execute(sql`
+        UPDATE ${attendanceLogs} AS attendance
+        SET
+          "left_at" = ${meetings.shutdownAt},
+          "left_at_inferred" = true,
+          "duration_seconds" = GREATEST(
+            0,
+            FLOOR(EXTRACT(EPOCH FROM (${meetings.shutdownAt} - attendance."joined_at")))::int
+          )
+        FROM ${meetings}
+        WHERE
+          attendance."meeting_id" = ${meetings.id}
+          AND ${meetings.id} = ${requestedMeeting.id}
+          AND ${meetings.status} = 'ENDED'
+          AND attendance."left_at" IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM ${auditLogs}
+            WHERE ${auditLogs.action} = 'MEETING_ENDED'
+              AND ${auditLogs.actorId} = ${req.user!.id}
+              AND ${auditLogs.metadata}->>'endRequestId' = ${endRequestId}
+          )
+      `),
+    ]);
+    const [updatedMeeting] = transitionResult.rows;
 
     if (updatedMeeting) {
       endedMeeting = {

@@ -5,7 +5,11 @@ export const createMeetingSchema = z.object({
   title: z.string().min(3).max(150),
   agenda: z.string().max(2000).optional(),
   scheduledAt: z.string().datetime(),
-  durationMinutes: z.coerce.number().int().min(1).max(1440).default(60),
+  durationMinutes: z
+    .union([z.number(), z.string()])
+    .transform((value) => Number(value))
+    .pipe(z.number().int().min(1).max(1440))
+    .default(60),
   recordAudio: z.boolean().default(true),
   isRecurring: z.boolean().default(false),
   recurringWeeks: z.number().int().min(2).max(12).optional(),

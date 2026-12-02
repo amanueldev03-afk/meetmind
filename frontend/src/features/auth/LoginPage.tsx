@@ -23,7 +23,8 @@ export function LoginPage() {
   const [searchParams] = useSearchParams();
   const redirectTarget = searchParams.get('redirect');
   const botUsername = import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined;
-  const telegramWidgetEnabled = import.meta.env.VITE_ENABLE_TELEGRAM_WIDGET === 'true';
+  const widgetFlag = import.meta.env.VITE_ENABLE_TELEGRAM_WIDGET;
+  const telegramWidgetEnabled = Boolean(botUsername) && widgetFlag !== 'false';
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
@@ -126,32 +127,30 @@ export function LoginPage() {
               </p>
             )}
 
-            <form className="space-y-4" onSubmit={submitDevLogin}>
-              <div className="space-y-2">
-                <Label htmlFor="identifier">Telegram @username or ID</Label>
-                <Input
-                  id="identifier"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  placeholder="Enter Telegram @username or ID"
-                  required
-                  value={identifier}
-                  onChange={(event) => setIdentifier(event.target.value)}
-                />
-              </div>
-              <Button className="w-full" type="submit" disabled={isLoading || !identifier.trim()}>
-                <LockKeyhole />
-                Sign In
-                <ArrowRight className="ml-auto" />
-              </Button>
-              <p className="text-center text-xs text-muted-foreground">
-                {isLocalhost
-                  ? 'Developer sign-in is available only in development.'
-                  : telegramWidgetEnabled && botUsername
-                    ? 'Use the verified Telegram Login button above for this domain.'
-                    : 'Identifier sign-in is development-only.'}
-              </p>
-            </form>
+            {isLocalhost && (
+              <form className="space-y-4" onSubmit={submitDevLogin}>
+                <div className="space-y-2">
+                  <Label htmlFor="identifier">Telegram @username or ID</Label>
+                  <Input
+                    id="identifier"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    placeholder="Enter Telegram @username or ID"
+                    required
+                    value={identifier}
+                    onChange={(event) => setIdentifier(event.target.value)}
+                  />
+                </div>
+                <Button className="w-full" type="submit" disabled={isLoading || !identifier.trim()}>
+                  <LockKeyhole />
+                  Sign In
+                  <ArrowRight className="ml-auto" />
+                </Button>
+                <p className="text-center text-xs text-muted-foreground">
+                  Developer sign-in is available only in development.
+                </p>
+              </form>
+            )}
 
             {errorMessage && (
               <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">

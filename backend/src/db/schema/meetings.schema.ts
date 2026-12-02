@@ -35,6 +35,9 @@ export const meetings = pgTable(
     recordAudio: boolean('record_audio').notNull().default(true),
     reminderSent1h: boolean('reminder_sent_1h').notNull().default(false),
     startNotificationSent: boolean('start_notification_sent').notNull().default(false),
+    startNotificationClaimedAt: timestamp('start_notification_claimed_at', {
+      withTimezone: true,
+    }),
     status: meetingStatusEnum('status').notNull().default('SCHEDULED'),
     admissionCount: integer('admission_count').notNull().default(0),
     hasIssuedAdmission: boolean('has_issued_admission').notNull().default(false),

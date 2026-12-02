@@ -50,6 +50,9 @@ function getAvailability(meeting: MeetingRecord, now: number): { label: string; 
   if (meeting.status === 'ENDED') {
     return { label: 'ENDED', tone: 'border-border bg-muted text-muted-foreground' };
   }
+  if (meeting.status === 'ENDING') {
+    return { label: 'ENDING', tone: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300' };
+  }
 
   const scheduledAt = new Date(meeting.scheduledAt).getTime();
   const expiresAt = meeting.expiresAt ? new Date(meeting.expiresAt).getTime() : null;
@@ -186,13 +189,17 @@ export function MeetingsListPage() {
                 const availability = getAvailability(meeting, now);
                 const hasStarted = now >= new Date(meeting.scheduledAt).getTime();
                 const displayedStatus: MeetingRecord['status'] =
-                  meeting.status === 'ENDED' || meeting.status === 'CANCELLED'
+                  meeting.status === 'ENDED' ||
+                  meeting.status === 'CANCELLED' ||
+                  meeting.status === 'ENDING'
                     ? meeting.status
                     : hasStarted
                       ? 'LIVE'
                       : 'SCHEDULED';
                 const meetingUnavailable =
-                  meeting.status === 'CANCELLED' || meeting.status === 'ENDED';
+                  meeting.status === 'CANCELLED' ||
+                  meeting.status === 'ENDED' ||
+                  meeting.status === 'ENDING';
                 const canJoin = hasStarted && !meetingUnavailable;
                 return (
                   <TableRow key={meeting.id}>

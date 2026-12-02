@@ -143,14 +143,15 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
     res.status(400).json({ error: 'Enter a Telegram username or numeric ID.' });
     return;
   }
+  const canonicalIdentifier = /^\d+$/.test(clean) ? BigInt(clean).toString() : clean;
 
   const [user] = await db
     .select()
     .from(users)
     .where(
-      /^\d+$/.test(clean)
-        ? eq(users.telegramUserId, clean)
-        : ilike(users.telegramUsername, clean.replace(/[\\%_]/g, '\\$&')),
+      /^\d+$/.test(canonicalIdentifier)
+        ? eq(users.telegramUserId, canonicalIdentifier)
+        : ilike(users.telegramUsername, canonicalIdentifier.replace(/[\\%_]/g, '\\$&')),
     )
     .limit(1);
 

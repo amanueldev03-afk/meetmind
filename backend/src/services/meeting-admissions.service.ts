@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { meetings } from '../db/schema/meetings.schema.js';
+import { groupMemberships, telegramGroups } from '../db/schema/users.schema.js';
 
 const admissionLeaseMs = 10_000;
 
 export async function reserveMeetingAdmission(
   meetingId: string,
+  userId: string,
 ): Promise<
   | {
       id: string;
@@ -26,14 +28,20 @@ export async function reserveMeetingAdmission(
     admissionCount: number;
   }>(sql`
     WITH current_meeting AS MATERIALIZED (
-      SELECT id
+      SELECT ${meetings.id} AS id
       FROM ${meetings}
+      INNER JOIN ${telegramGroups}
+        ON ${telegramGroups.id} = ${meetings.groupId}
+      INNER JOIN ${groupMemberships}
+        ON ${groupMemberships.groupId} = ${meetings.groupId}
       WHERE
-        id = ${meetingId}
-        AND status IN ('SCHEDULED', 'LIVE')
-        AND scheduled_at <= clock_timestamp()
-        AND livekit_room_name IS NOT NULL
-      FOR UPDATE
+        ${meetings.id} = ${meetingId}
+        AND ${meetings.status} IN ('SCHEDULED', 'LIVE')
+        AND ${meetings.scheduledAt} <= clock_timestamp()
+        AND ${meetings.livekitRoomName} IS NOT NULL
+        AND ${telegramGroups.isSuspended} = false
+        AND ${groupMemberships.userId} = ${userId}
+      FOR UPDATE OF ${meetings}
     ),
     admitted AS (
       UPDATE ${meetings}
@@ -93,6 +101,7 @@ export async function commitMeetingAdmission(
   reservationId: string,
   participantIdentity: string,
   tokenExpiresAt: Date,
+  isHost: boolean,
 ): Promise<boolean> {
   const result = await db.execute<{ id: string }>(sql`
     WITH renewed AS (
@@ -105,7 +114,16 @@ export async function commitMeetingAdmission(
       UPDATE ${meetings}
       SET has_issued_admission = true
       FROM renewed
-      WHERE ${meetings.id} = renewed.meeting_id AND ${meetings.status} = 'LIVE'
+      INNER JOIN ${groupMemberships}
+        ON ${groupMemberships.userId} = ${participantIdentity}::uuid
+      INNER JOIN ${telegramGroups}
+        ON ${telegramGroups.id} = ${groupMemberships.groupId}
+      WHERE
+        ${meetings.id} = renewed.meeting_id
+        AND ${groupMemberships.groupId} = ${meetings.groupId}
+        AND ${telegramGroups.isSuspended} = false
+        AND (${groupMemberships.role} IN ('OWNER', 'MANAGER')) = ${isHost}
+        AND ${meetings.status} = 'LIVE'
       RETURNING ${meetings.id} AS id
     ),
     issued AS (

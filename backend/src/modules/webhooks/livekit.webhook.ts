@@ -31,8 +31,8 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
   let event: WebhookEvent;
   try {
     event = await verifyLiveKitWebhook(rawBody, req.header('Authorization'));
-  } catch (error) {
-    console.error('LiveKit webhook verification failed:', error);
+  } catch {
+    console.error('LiveKit webhook verification failed.');
     res.status(401).json({ error: 'Invalid LiveKit webhook signature or payload.' });
     return;
   }
@@ -82,11 +82,16 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
     : undefined;
 
   if (event.event === 'participant_joined') {
-    const [outcome] = (
-      await db.execute<{
-        status: string;
-        eligible: boolean;
+    const [, joinResult] = await db.batch([
+      db.execute(sql`
+        SELECT ${meetings.id}
+        FROM ${meetings}
+        WHERE ${meetings.id} = ${meeting.id}
+        FOR UPDATE
+      `),
+      db.execute<{
         accepted: boolean;
+        shouldDisconnect: boolean;
       }>(sql`
         WITH locked_meeting AS MATERIALIZED (
           SELECT id, status, shutdown_at
@@ -106,11 +111,39 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
               )
             )
         ),
+        uncertain_boundary_meeting AS (
+          -- Whole-second events at shutdown are recorded closed at shutdown, never treated as live.
+          SELECT id, status, shutdown_at
+          FROM locked_meeting
+          WHERE status IN ('ENDING', 'ENDED')
+            AND shutdown_at IS NOT NULL
+            AND ${eventTime} = date_trunc('second', shutdown_at)
+        ),
+        attendance_candidate AS (
+          SELECT id, status, shutdown_at FROM eligible_meeting
+          UNION ALL
+          SELECT id, status, shutdown_at FROM uncertain_boundary_meeting
+        ),
+        meeting_state AS (
+          SELECT
+            id,
+            status,
+            shutdown_at,
+            status = 'CANCELLED'
+              OR (
+                status IN ('ENDING', 'ENDED')
+                AND (
+                  shutdown_at IS NULL
+                  OR ${eventTime} >= date_trunc('second', shutdown_at)
+                )
+              ) AS "shouldDisconnect"
+          FROM locked_meeting
+        ),
         consumed_departure AS (
           DELETE FROM ${attendancePendingDepartures}
           WHERE "meeting_id" = ${meeting.id}
             AND "participant_sid" = ${participant.sid}
-            AND EXISTS (SELECT 1 FROM eligible_meeting)
+            AND EXISTS (SELECT 1 FROM attendance_candidate)
             AND ${user !== undefined}
           RETURNING "left_at"
         ),
@@ -151,7 +184,7 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
               )
               ELSE NULL
             END
-          FROM eligible_meeting
+          FROM attendance_candidate
           LEFT JOIN consumed_departure AS departure ON true
           WHERE ${user !== undefined}
           ON CONFLICT ("meeting_id", "participant_sid")
@@ -187,23 +220,44 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
           RETURNING "id"
         )
         SELECT
-          locked_meeting.status AS "status",
-          EXISTS(SELECT 1 FROM eligible_meeting) AS "eligible",
-          EXISTS(SELECT 1 FROM recorded) AS "accepted"
+          EXISTS(SELECT 1 FROM recorded) AS "accepted",
+          COALESCE(
+            (SELECT "shouldDisconnect" FROM meeting_state),
+            true
+          ) AS "shouldDisconnect"
         FROM locked_meeting
-      `)
-    ).rows;
+      `),
+    ]);
+    const [outcome] = joinResult.rows;
 
     if (!outcome) {
       res.status(200).json({ received: true, ignored: true });
       return;
     }
 
-    if (!outcome.eligible) {
-      await revokeMeetingAccessTokens(roomName, [participant.identity]);
-      await deleteLiveKitRoom(roomName);
-      res.status(200).json({ received: true, ignored: true });
-      return;
+    if (outcome.shouldDisconnect) {
+      let revokeError: unknown;
+      try {
+        await revokeMeetingAccessTokens(roomName, [participant.identity]);
+      } catch (error) {
+        revokeError = error;
+      }
+
+      try {
+        await deleteLiveKitRoom(roomName);
+      } catch (deleteError) {
+        if (revokeError) {
+          throw new AggregateError(
+            [revokeError, deleteError],
+            'LiveKit participant revocation and room deletion both failed.',
+          );
+        }
+        throw deleteError;
+      }
+
+      if (revokeError) {
+        throw revokeError;
+      }
     }
 
     if (!outcome.accepted) {
@@ -211,49 +265,57 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
       return;
     }
   } else {
-    await db.execute(sql`
-      WITH locked_meeting AS MATERIALIZED (
-        SELECT id, status
+    await db.batch([
+      db.execute(sql`
+        SELECT ${meetings.id}
         FROM ${meetings}
-        WHERE id = ${meeting.id}
+        WHERE ${meetings.id} = ${meeting.id}
         FOR UPDATE
-      ),
-      closed_attendance AS (
-        UPDATE ${attendanceLogs} AS attendance
-        SET
-          "left_at" = ${eventTime},
-          "left_at_inferred" = false,
-          "duration_seconds" = GREATEST(
-            0,
-            FLOOR(EXTRACT(EPOCH FROM (${eventTime} - attendance."joined_at")))::int
+      `),
+      db.execute(sql`
+        WITH locked_meeting AS MATERIALIZED (
+          SELECT id, status
+          FROM ${meetings}
+          WHERE id = ${meeting.id}
+          FOR UPDATE
+        ),
+        closed_attendance AS (
+          UPDATE ${attendanceLogs} AS attendance
+          SET
+            "left_at" = ${eventTime},
+            "left_at_inferred" = false,
+            "duration_seconds" = GREATEST(
+              0,
+              FLOOR(EXTRACT(EPOCH FROM (${eventTime} - attendance."joined_at")))::int
+            )
+          FROM locked_meeting
+          WHERE attendance."meeting_id" = locked_meeting.id
+            AND attendance."participant_sid" = ${participant.sid}
+            AND (
+              attendance."left_at" IS NULL
+              OR attendance."left_at_inferred" = true
+            )
+          RETURNING attendance."id"
+        ),
+        pending_departure AS (
+          INSERT INTO ${attendancePendingDepartures} (
+            "meeting_id", "participant_sid", "left_at"
           )
-        FROM locked_meeting
-        WHERE attendance."meeting_id" = locked_meeting.id
-          AND attendance."participant_sid" = ${participant.sid}
-          AND (
-            attendance."left_at" IS NULL
-            OR attendance."left_at_inferred" = true
-          )
-        RETURNING attendance."id"
-      ),
-      pending_departure AS (
-        INSERT INTO ${attendancePendingDepartures} (
-          "meeting_id", "participant_sid", "left_at"
+          SELECT locked_meeting.id, ${participant.sid}, ${eventTime}
+          FROM locked_meeting
+          WHERE locked_meeting.status <> 'CANCELLED'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ${attendanceLogs} AS attendance
+              WHERE attendance."meeting_id" = locked_meeting.id
+                AND attendance."participant_sid" = ${participant.sid}
+            )
+          ON CONFLICT ("meeting_id", "participant_sid") DO NOTHING
+          RETURNING "meeting_id"
         )
-        SELECT locked_meeting.id, ${participant.sid}, ${eventTime}
-        FROM locked_meeting
-        WHERE locked_meeting.status <> 'CANCELLED'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM ${attendanceLogs} AS attendance
-            WHERE attendance."meeting_id" = locked_meeting.id
-              AND attendance."participant_sid" = ${participant.sid}
-          )
-        ON CONFLICT ("meeting_id", "participant_sid") DO NOTHING
-        RETURNING "meeting_id"
-      )
-      SELECT EXISTS(SELECT 1 FROM closed_attendance) AS "closed"
-    `);
+        SELECT EXISTS(SELECT 1 FROM closed_attendance) AS "closed"
+      `),
+    ]);
   }
 
   res.status(200).json({ received: true });

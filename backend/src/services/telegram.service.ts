@@ -45,11 +45,30 @@ function getMeetingJoinUrl(meetingId: string, groupJoinToken?: string): string {
     : joinUrl;
 }
 
-export function getMeetingStartDeepLink(meetingId: string): string {
-  const username = (bot.botInfo?.username || process.env.TELEGRAM_BOT_USERNAME || '').replace(
-    /^@/,
-    '',
-  );
+export async function getMeetingStartDeepLink(meetingId: string): Promise<string> {
+  let username = process.env.TELEGRAM_BOT_USERNAME?.trim();
+  if (!username) {
+    if (!bot.isInited()) {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          bot.init(),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error('Timed out initializing the Telegram bot.')),
+              10_000,
+            );
+          }),
+        ]);
+      } finally {
+        if (timeout !== undefined) {
+          clearTimeout(timeout);
+        }
+      }
+    }
+    username = bot.botInfo.username;
+  }
+  username = username.replace(/^@/, '');
   if (!/^[A-Za-z0-9_]{5,32}$/.test(username)) {
     throw new Error('Set TELEGRAM_BOT_USERNAME or initialize the Telegram bot before sending start links.');
   }
@@ -299,6 +318,11 @@ export async function syncUserGroupMemberships(
 bot.command('start', async (ctx) => {
   const payload = ctx.match.trim();
   if (payload.startsWith('join_')) {
+    if (ctx.chat.type !== 'private') {
+      await ctx.reply('Open this bot in a private chat to continue signing in.');
+      return;
+    }
+
     const parsedMeetingId = z.string().uuid().safeParse(payload.slice('join_'.length));
     if (!parsedMeetingId.success) {
       await ctx.reply('This meeting link is invalid.');

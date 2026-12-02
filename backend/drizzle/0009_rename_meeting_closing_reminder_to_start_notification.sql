@@ -1,5 +1,5 @@
 ALTER TABLE "meetings"
-RENAME COLUMN "reminder_sent_10m" TO "start_notification_sent";
+ADD COLUMN IF NOT EXISTS "start_notification_sent" boolean DEFAULT false NOT NULL;
 
 UPDATE "meetings"
 SET "start_notification_sent" = true
