@@ -12,6 +12,7 @@ import {
   type AuthResponse,
   type AuthSessionSnapshot,
 } from '../types/api.types';
+import { getPostLoginRedirect } from './loginRedirect';
 
 function isAuthResponse(value: unknown): value is AuthResponse {
   return (
@@ -129,13 +130,25 @@ async function handleUnauthorized(error: unknown) {
 
 export const authProvider: AuthProvider = {
   login: async (params: Record<string, unknown>) => {
+    const isDevLogin =
+      params.identifier !== undefined || params.telegramId !== undefined;
+    const isLocalhost =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (isDevLogin && !isLocalhost) {
+      return {
+        success: false,
+        error: new Error('Developer sign-in is only available on localhost.'),
+      };
+    }
+
     const loginRevision = beginAuthSession();
     try {
-      const isDevLogin = params.telegramId !== undefined;
+      const devLoginParams =
+        params.identifier !== undefined
+          ? { identifier: params.identifier }
+          : { telegramId: params.telegramId };
       const response = isDevLogin
-        ? await apiClient.post<AuthResponse>('/api/auth/dev-login', {
-            telegramId: Number(params.telegramId),
-          })
+        ? await apiClient.post<AuthResponse>('/api/auth/dev-login', devLoginParams)
         : await apiClient.post<AuthResponse>('/api/auth/telegram', params);
 
       if (!isAuthResponse(response.data)) {
@@ -147,7 +160,11 @@ export const authProvider: AuthProvider = {
       }
       localStorage.setItem(AUTH_TOKEN_KEY, response.data.token);
       saveIdentity(response.data);
-      return { success: true, redirectTo: '/' };
+      const redirectParam = new URLSearchParams(window.location.search).get('redirect');
+      return {
+        success: true,
+        redirectTo: getPostLoginRedirect(redirectParam) ?? '/',
+      };
     } catch (error) {
       const message = axios.isAxiosError<{ error?: string }>(error)
         ? error.response?.data?.error ?? error.message

@@ -5,6 +5,8 @@ import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { consumePostLoginRedirect } from '../../providers/loginRedirect';
 
 declare global {
   interface Window {
@@ -13,22 +15,32 @@ declare global {
 }
 
 export function LoginPage() {
-  const [telegramId, setTelegramId] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const widgetContainer = useRef<HTMLDivElement>(null);
   const { mutateAsync: login, isLoading } = useLogin<Record<string, unknown>>();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const redirectTarget = searchParams.get('redirect');
   const botUsername = import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined;
+  const telegramWidgetEnabled = import.meta.env.VITE_ENABLE_TELEGRAM_WIDGET === 'true';
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
+  function redirectAfterLogin(): void {
+    navigate(consumePostLoginRedirect(redirectTarget) ?? '/', { replace: true });
+  }
+
   useEffect(() => {
-    if (!botUsername || !widgetContainer.current) return;
+    if (!telegramWidgetEnabled || !botUsername || !widgetContainer.current) return;
 
     window.onTelegramAuth = async (payload) => {
       setErrorMessage('');
       const result = await login(payload);
       if (!result.success) {
         setErrorMessage(result.error?.message ?? 'Telegram login failed.');
+      } else {
+        redirectAfterLogin();
       }
     };
 
@@ -46,14 +58,25 @@ export function LoginPage() {
       window.onTelegramAuth = undefined;
       script.remove();
     };
-  }, [botUsername, login]);
+  }, [botUsername, login, navigate, redirectTarget, telegramWidgetEnabled]);
 
   async function submitDevLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorMessage('');
-    const result = await login({ telegramId: Number(telegramId) });
+    if (!isLocalhost) {
+      setErrorMessage(
+        telegramWidgetEnabled && botUsername
+          ? 'Use the verified Telegram Login button to sign in from this domain.'
+          : 'Identifier sign-in is development-only. Verified Telegram sign-in is not enabled for this domain.',
+      );
+      return;
+    }
+
+    const result = await login({ identifier });
     if (!result.success) {
       setErrorMessage(result.error?.message ?? 'Developer login failed.');
+    } else {
+      redirectAfterLogin();
     }
   }
 
@@ -79,11 +102,11 @@ export function LoginPage() {
             <CardDescription>Continue with your Telegram account.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            {botUsername && (
+            {telegramWidgetEnabled && botUsername && (
               <div className="flex min-h-12 justify-center" ref={widgetContainer} />
             )}
 
-            {botUsername && isLocalhost && (
+            {telegramWidgetEnabled && botUsername && isLocalhost && (
               <div className="relative flex items-center">
                 <div className="grow border-t" />
                 <span className="mx-3 text-xs text-muted-foreground">OR USE LOCAL ACCESS</span>
@@ -91,34 +114,44 @@ export function LoginPage() {
               </div>
             )}
 
-            {isLocalhost ? (
-              <form className="space-y-4" onSubmit={submitDevLogin}>
-                <div className="space-y-2">
-                  <Label htmlFor="telegramId">Telegram user ID</Label>
-                  <Input
-                    id="telegramId"
-                    inputMode="numeric"
-                    pattern="[0-9]+"
-                    placeholder="e.g. 123456789"
-                    required
-                    value={telegramId}
-                    onChange={(event) => setTelegramId(event.target.value)}
-                  />
-                </div>
-                <Button className="w-full" type="submit" disabled={isLoading || !telegramId}>
-                  <LockKeyhole />
-                  Developer quick login
-                  <ArrowRight className="ml-auto" />
-                </Button>
-                <p className="text-center text-xs text-muted-foreground">
-                  Available only on localhost. Use an existing Telegram account.
-                </p>
-              </form>
-            ) : !botUsername ? (
+            {!isLocalhost && (!telegramWidgetEnabled || !botUsername) && (
               <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
-                Telegram sign-in is not configured. Please contact your administrator.
+                Verified Telegram sign-in is not enabled for this domain. Please contact your administrator.
               </p>
-            ) : null}
+            )}
+
+            {isLocalhost && telegramWidgetEnabled && !botUsername && (
+              <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
+                Telegram sign-in is enabled but not configured. Please contact your administrator.
+              </p>
+            )}
+
+            <form className="space-y-4" onSubmit={submitDevLogin}>
+              <div className="space-y-2">
+                <Label htmlFor="identifier">Telegram @username or ID</Label>
+                <Input
+                  id="identifier"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  placeholder="Enter Telegram @username or ID"
+                  required
+                  value={identifier}
+                  onChange={(event) => setIdentifier(event.target.value)}
+                />
+              </div>
+              <Button className="w-full" type="submit" disabled={isLoading || !identifier.trim()}>
+                <LockKeyhole />
+                Sign In
+                <ArrowRight className="ml-auto" />
+              </Button>
+              <p className="text-center text-xs text-muted-foreground">
+                {isLocalhost
+                  ? 'Developer sign-in is available only in development.'
+                  : telegramWidgetEnabled && botUsername
+                    ? 'Use the verified Telegram Login button above for this domain.'
+                    : 'Identifier sign-in is development-only.'}
+              </p>
+            </form>
 
             {errorMessage && (
               <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
