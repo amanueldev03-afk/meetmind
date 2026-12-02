@@ -27,11 +27,7 @@ export function requireGroupRole(allowedRoles: readonly GroupRole[]): RequestHan
       return;
     }
 
-    const groupIdCandidate =
-      req.params.groupId ??
-      (req.method === 'POST'
-        ? (req.body?.groupId ?? req.query.groupId)
-        : (req.query.groupId ?? req.body?.groupId));
+    const groupIdCandidate = req.params.groupId ?? req.body?.groupId ?? req.query?.groupId;
     const parsedGroupId = groupIdSchema.safeParse(groupIdCandidate);
     if (!parsedGroupId.success) {
       res.status(400).json({ error: 'Invalid group ID.' });
@@ -59,7 +55,31 @@ export function requireGroupRole(allowedRoles: readonly GroupRole[]): RequestHan
       .limit(1);
 
     if (!membership || membership.isSuspended || !allowedRoles.includes(membership.role)) {
-      res.status(403).json({ error: 'You do not have the required group role.' });
+      const isMeetingCreateRequest =
+        req.method === 'POST' && req.baseUrl.endsWith('/meetings') && req.path === '/';
+      if (isMeetingCreateRequest) {
+        console.warn('Meeting creation authorization denied.', {
+          userId: req.user?.id,
+          bodyGroupId: req.body?.groupId,
+          requestedGroupId: parsedGroupId.data,
+          groupMembershipLookup: membership
+            ? {
+                groupId: membership.groupId,
+                role: membership.role,
+                isSuspended: membership.isSuspended,
+              }
+            : null,
+        });
+      }
+
+      const error = !isMeetingCreateRequest
+        ? 'You do not have the required group role.'
+        : !membership
+          ? 'You are not a member of the requested group.'
+          : membership.isSuspended
+            ? 'The requested group is suspended.'
+            : 'Only group owners and managers can create meetings.';
+      res.status(403).json({ error });
       return;
     }
 

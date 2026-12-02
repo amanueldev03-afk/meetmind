@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useCreate } from '@refinedev/core';
+import axios from 'axios';
 import { CalendarPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
@@ -13,13 +14,6 @@ import {
 } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select';
 import { Switch } from '../../components/ui/switch';
 import { Textarea } from '../../components/ui/textarea';
 import { useGroupContext } from '../../components/layout/GroupContext';
@@ -46,9 +40,13 @@ function localDateTimeValue(date: Date): string {
 }
 
 export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps) {
-  const { selectedGroup, selectedGroupId } = useGroupContext();
-  const groupId = selectedGroupId;
-  const canSchedule = selectedGroup?.role === 'OWNER' || selectedGroup?.role === 'MANAGER';
+  const { groups, selectedGroup, selectedGroupId } = useGroupContext();
+  const firstManageableGroup = groups.find(
+    (group) => group.role === 'OWNER' || group.role === 'MANAGER',
+  );
+  const groupId = selectedGroupId || firstManageableGroup?.id;
+  const activeGroup = groups.find((group) => group.id === groupId) ?? selectedGroup;
+  const canSchedule = activeGroup?.role === 'OWNER' || activeGroup?.role === 'MANAGER';
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [agenda, setAgenda] = useState('');
@@ -76,13 +74,18 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
       toast.error('Choose a valid meeting date and time.');
       return;
     }
+    const parsedDuration = Number(durationMinutes);
+    if (!Number.isInteger(parsedDuration) || parsedDuration < 1 || parsedDuration > 1440) {
+      toast.error('Meeting duration must be between 1 and 1440 minutes.');
+      return;
+    }
 
     const values: CreateMeetingValues = {
       groupId: activeGroupId,
       title: title.trim(),
       agenda: agenda.trim() || undefined,
       scheduledAt: parsedDate.toISOString(),
-      durationMinutes: Number(durationMinutes),
+      durationMinutes: parsedDuration,
       recordAudio,
       isRecurring,
       ...(isRecurring ? { recurringWeeks: Number(recurringWeeks) } : {}),
@@ -99,7 +102,10 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
           onScheduled();
         },
         onError: (error) => {
-          toast.error(error.message || 'Could not schedule the meeting.');
+          const backendError = axios.isAxiosError<{ error?: string }>(error)
+            ? error.response?.data?.error
+            : undefined;
+          toast.error(backendError ?? error.message ?? 'Could not schedule the meeting.');
         },
       },
     );
@@ -122,7 +128,7 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
             <DialogHeader>
               <DialogTitle>Schedule a meeting</DialogTitle>
               <DialogDescription>
-                Plan a session for {selectedGroup.title}. Members will be notified in Telegram.
+                Plan a session for {activeGroup?.title}. Members will be notified in Telegram.
               </DialogDescription>
             </DialogHeader>
 
@@ -167,21 +173,31 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="meeting-duration">Duration</Label>
-                  <Select
+                  <Input
+                    id="meeting-duration"
+                    type="number"
+                    min={1}
+                    max={1440}
+                    step={1}
                     value={durationMinutes}
-                    onValueChange={(value) => value && setDurationMinutes(value)}
+                    onChange={(event) => setDurationMinutes(event.target.value)}
                     disabled={isLoading}
-                  >
-                    <SelectTrigger id="meeting-duration" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="30">30 minutes</SelectItem>
-                      <SelectItem value="60">60 minutes</SelectItem>
-                      <SelectItem value="90">90 minutes</SelectItem>
-                      <SelectItem value="120">120 minutes</SelectItem>
-                    </SelectContent>
-                  </Select>
+                    required
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {[3, 5, 15, 30, 60].map((minutes) => (
+                      <Button
+                        key={minutes}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isLoading}
+                        onClick={() => setDurationMinutes(String(minutes))}
+                      >
+                        {minutes} min
+                      </Button>
+                    ))}
+                  </div>
                 </div>
               </div>
 

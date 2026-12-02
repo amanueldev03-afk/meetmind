@@ -37,47 +37,38 @@ function formatLocalTime(value: string | null): string {
 
 function formatCountdown(milliseconds: number): string {
   const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
-  return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
 function getAvailability(meeting: MeetingRecord, now: number): { label: string; tone: string } {
   if (meeting.status === 'CANCELLED') {
-    return { label: 'Cancelled', tone: 'border-destructive/30 bg-destructive/10 text-destructive' };
+    return { label: 'CANCELLED', tone: 'border-destructive/30 bg-destructive/10 text-destructive' };
   }
   if (meeting.status === 'ENDED') {
-    return { label: 'Ended', tone: 'border-border bg-muted text-muted-foreground' };
-  }
-  if (meeting.status === 'ENDING') {
-    return {
-      label: 'Ending',
-      tone: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200',
-    };
+    return { label: 'ENDED', tone: 'border-border bg-muted text-muted-foreground' };
   }
 
   const scheduledAt = new Date(meeting.scheduledAt).getTime();
   const expiresAt = meeting.expiresAt ? new Date(meeting.expiresAt).getTime() : null;
 
-  if (expiresAt !== null && now > expiresAt) {
-    return { label: 'Expired', tone: 'border-border bg-muted text-muted-foreground' };
-  }
-  if (meeting.status !== 'LIVE' && scheduledAt > now) {
+  if (scheduledAt > now) {
     return {
-      label: `Upcoming · starts in ${formatCountdown(scheduledAt - now)}`,
+      label: `Starts in ${formatCountdown(scheduledAt - now)}`,
       tone: 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-300',
     };
   }
-  if (expiresAt !== null && expiresAt - now <= 2 * 60_000) {
-    return {
-      label: `Closing Soon · closes in ${formatCountdown(expiresAt - now)}`,
-      tone: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200',
-    };
-  }
+
+  const liveDetails =
+    expiresAt === null
+      ? 'LIVE'
+      : now >= expiresAt
+        ? 'LIVE · Overtime'
+        : `LIVE · ${formatCountdown(expiresAt - now)} remaining`;
   return {
-    label: expiresAt === null
-      ? 'Open to Join'
-      : `Open to Join · closes in ${formatCountdown(expiresAt - now)}`,
+    label: liveDetails,
     tone: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300',
   };
 }
@@ -85,7 +76,7 @@ function getAvailability(meeting: MeetingRecord, now: number): { label: string; 
 export function MeetingsListPage() {
   const [now, setNow] = useState(() => Date.now());
   const navigate = useNavigate();
-  const { selectedGroup, selectedGroupId } = useGroupContext();
+  const { groups, selectedGroup, selectedGroupId } = useGroupContext();
   const {
     data,
     isLoading,
@@ -105,6 +96,9 @@ export function MeetingsListPage() {
   });
   const meetings = data?.data ?? [];
   const canManage = selectedGroup?.role === 'OWNER' || selectedGroup?.role === 'MANAGER';
+  const canScheduleFromFallback =
+    !selectedGroupId &&
+    groups.some((group) => group.role === 'OWNER' || group.role === 'MANAGER');
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -142,7 +136,7 @@ export function MeetingsListPage() {
               : 'Select a linked group to view its meetings.'}
           </p>
         </div>
-        {canManage && (
+        {(canManage || canScheduleFromFallback) && (
           <ScheduleMeetingModal onScheduled={() => void refetch()} />
         )}
       </header>
@@ -190,6 +184,16 @@ export function MeetingsListPage() {
             <TableBody>
               {meetings.map((meeting) => {
                 const availability = getAvailability(meeting, now);
+                const hasStarted = now >= new Date(meeting.scheduledAt).getTime();
+                const displayedStatus: MeetingRecord['status'] =
+                  meeting.status === 'ENDED' || meeting.status === 'CANCELLED'
+                    ? meeting.status
+                    : hasStarted
+                      ? 'LIVE'
+                      : 'SCHEDULED';
+                const meetingUnavailable =
+                  meeting.status === 'CANCELLED' || meeting.status === 'ENDED';
+                const canJoin = hasStarted && !meetingUnavailable;
                 return (
                   <TableRow key={meeting.id}>
                     <TableCell className="min-w-52">
@@ -208,7 +212,16 @@ export function MeetingsListPage() {
                     </TableCell>
                     <TableCell>{formatLocalTime(meeting.expiresAt)}</TableCell>
                     <TableCell>
-                      <Badge variant={statusVariants[meeting.status]}>{meeting.status}</Badge>
+                      <Badge
+                        variant={statusVariants[displayedStatus]}
+                        className={
+                          displayedStatus === 'LIVE'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
+                            : undefined
+                        }
+                      >
+                        {displayedStatus}
+                      </Badge>
                     </TableCell>
                     <TableCell>
                       <span
@@ -231,11 +244,11 @@ export function MeetingsListPage() {
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={meeting.status === 'ENDING'}
+                          disabled={!canJoin}
                           onClick={() => navigate(`/meetings/${meeting.id}/join`)}
                         >
                           <Video />
-                          Join Meeting Room
+                          {!hasStarted && !meetingUnavailable ? 'Starts Soon' : 'Join Meeting'}
                         </Button>
                         {canManage && meeting.status === 'SCHEDULED' && (
                           <Button

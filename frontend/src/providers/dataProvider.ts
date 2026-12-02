@@ -12,6 +12,7 @@ import type {
   CreateParams,
   CreateResponse,
 } from '@refinedev/core';
+import axios from 'axios';
 import {
   apiClient,
   type GroupMember,
@@ -173,15 +174,23 @@ export const dataProvider: DataProvider = {
     variables,
   }: CreateParams<TVariables>): Promise<CreateResponse<TData>> => {
     if (resource === 'meetings') {
-      const response = await apiClient.post<{ meetings: MeetingRecord[] }>(
-        endpoint(resource),
-        variables,
-      );
-      const meeting = response.data.meetings[0];
-      if (!meeting) {
-        throw new Error('The server did not return the scheduled meeting.');
+      try {
+        const response = await apiClient.post<{ meetings: MeetingRecord[] }>(
+          endpoint(resource),
+          variables,
+        );
+        const meeting = response.data.meetings[0];
+        if (!meeting) {
+          throw new Error('The server did not return the scheduled meeting.');
+        }
+        return { data: meeting as unknown as TData };
+      } catch (error) {
+        const serverError = axios.isAxiosError<{ error?: string }>(error)
+          ? error.response?.data?.error
+          : undefined;
+        console.error('Meeting creation failed:', serverError ?? error);
+        throw error;
       }
-      return { data: meeting as unknown as TData };
     }
 
     const response = await apiClient.post(endpoint(resource), variables);

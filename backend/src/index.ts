@@ -21,6 +21,8 @@ const telegramAllowedUpdates = [
   'my_chat_member',
   'callback_query',
 ] as const;
+const initialTelegramRetryDelayMs = 5_000;
+const maximumTelegramRetryDelayMs = 60_000;
 
 if (!Number.isInteger(port) || port <= 0) {
   throw new Error('PORT must be a positive integer.');
@@ -64,6 +66,53 @@ const server = app.listen(port, () => {
   console.log(`MeetMind API listening on port ${port}.`);
 });
 
+let shuttingDown = false;
+
+server.once('close', () => {
+  shuttingDown = true;
+  stopReminderScheduler();
+  void bot.stop().catch((error: unknown) => {
+    console.error(
+      'Failed to stop Telegram long polling:',
+      error instanceof Error ? error.message : 'Unknown error',
+    );
+  });
+});
+
+async function startTelegramLongPolling(): Promise<void> {
+  let retryDelayMs = initialTelegramRetryDelayMs;
+
+  while (!shuttingDown) {
+    try {
+      await bot.start({
+        allowed_updates: [...telegramAllowedUpdates],
+      });
+      return;
+    } catch (error) {
+      if (shuttingDown) {
+        return;
+      }
+
+      console.error(
+        `Telegram bot long polling failed; retrying in ${retryDelayMs / 1000}s:`,
+        error instanceof Error ? error.message : 'Unknown error',
+      );
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          server.off('close', onServerClose);
+          resolve();
+        }, retryDelayMs);
+        const onServerClose = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        server.once('close', onServerClose);
+      });
+      retryDelayMs = Math.min(retryDelayMs * 2, maximumTelegramRetryDelayMs);
+    }
+  }
+}
+
 if (isProduction && telegramWebhookUrl && telegramWebhookSecret) {
   void bot.api
     .setWebhook(telegramWebhookUrl, {
@@ -77,17 +126,5 @@ if (isProduction && telegramWebhookUrl && telegramWebhookSecret) {
       server.close();
     });
 } else {
-  void bot.api
-    .deleteWebhook()
-    .then(() =>
-      bot.start({
-        allowed_updates: [...telegramAllowedUpdates],
-      }),
-    )
-    .catch((error: unknown) => {
-      console.error('Telegram bot long polling failed:', error);
-      stopReminderScheduler();
-      process.exitCode = 1;
-      server.close();
-    });
+  void startTelegramLongPolling();
 }

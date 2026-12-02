@@ -5,7 +5,7 @@ export const createMeetingSchema = z.object({
   title: z.string().min(3).max(150),
   agenda: z.string().max(2000).optional(),
   scheduledAt: z.string().datetime(),
-  durationMinutes: z.number().int().min(15).max(480).default(60),
+  durationMinutes: z.coerce.number().int().min(1).max(1440).default(60),
   recordAudio: z.boolean().default(true),
   isRecurring: z.boolean().default(false),
   recurringWeeks: z.number().int().min(2).max(12).optional(),
@@ -13,6 +13,10 @@ export const createMeetingSchema = z.object({
 
 export const meetingIdParamsSchema = z.object({
   id: z.string().uuid(),
+});
+
+export const joinMeetingSchema = z.object({
+  groupJoinToken: z.string().min(1).max(4096).optional(),
 });
 
 export const updateMeetingSchema = z

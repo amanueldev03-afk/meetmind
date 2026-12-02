@@ -31,7 +31,7 @@ export async function reserveMeetingAdmission(
       WHERE
         id = ${meetingId}
         AND status IN ('SCHEDULED', 'LIVE')
-        AND (expires_at IS NULL OR expires_at > clock_timestamp())
+        AND scheduled_at <= clock_timestamp()
         AND livekit_room_name IS NOT NULL
       FOR UPDATE
     ),

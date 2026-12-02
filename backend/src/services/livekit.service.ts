@@ -9,8 +9,8 @@ import {
 export const meetingAccessTokenTtlMs = 10 * 60_000;
 
 function getLiveKitCredentials(): { apiKey: string; apiSecret: string } {
-  const apiKey = process.env.LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  const apiKey = process.env.LIVEKIT_API_KEY?.trim();
+  const apiSecret = process.env.LIVEKIT_API_SECRET?.trim();
   if (!apiKey || !apiSecret) {
     throw new Error('LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be configured.');
   }
@@ -50,7 +50,7 @@ export async function revokeMeetingAccessTokens(
     return;
   }
 
-  const livekitUrl = process.env.LIVEKIT_URL;
+  const livekitUrl = process.env.LIVEKIT_URL?.trim();
   if (!livekitUrl) {
     throw new Error('LIVEKIT_URL must be configured to revoke meeting access tokens.');
   }
@@ -89,7 +89,7 @@ export async function verifyLiveKitWebhook(
 }
 
 export async function deleteLiveKitRoom(roomName: string): Promise<void> {
-  const livekitUrl = process.env.LIVEKIT_URL;
+  const livekitUrl = process.env.LIVEKIT_URL?.trim();
   if (!livekitUrl) {
     throw new Error('LIVEKIT_URL must be configured to end a LiveKit room.');
   }

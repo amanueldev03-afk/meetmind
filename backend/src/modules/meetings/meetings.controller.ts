@@ -1,6 +1,7 @@
+import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { auditLogs } from '../../db/schema/audit.schema.js';
 import {
@@ -9,7 +10,11 @@ import {
   meetings,
 } from '../../db/schema/meetings.schema.js';
 import { groupMemberships, telegramGroups, users } from '../../db/schema/users.schema.js';
-import { announceMeetingToGroup, verifyGroupMembership } from '../../services/telegram.service.js';
+import {
+  announceMeetingEndedToGroup,
+  announceMeetingToGroup,
+  verifyGroupMembership,
+} from '../../services/telegram.service.js';
 import {
   createMeetingAccessToken,
   deleteLiveKitRoom,
@@ -17,14 +22,19 @@ import {
   revokeMeetingAccessTokens,
 } from '../../services/livekit.service.js';
 import {
-  recoverExpiredMeetingAdmissions,
   commitMeetingAdmission,
   releaseMeetingAdmission,
   renewMeetingAdmission,
   reserveMeetingAdmission,
 } from '../../services/meeting-admissions.service.js';
+import { verifyTelegramGroupJoinToken } from '../../services/meeting-join-token.service.js';
 import { groupIdSchema } from '../groups/groups.schema.js';
-import { createMeetingSchema, meetingIdParamsSchema } from './meetings.schema.js';
+import { getJwtSecret } from '../auth/auth.utils.js';
+import {
+  createMeetingSchema,
+  joinMeetingSchema,
+  meetingIdParamsSchema,
+} from './meetings.schema.js';
 
 const meetingResponseColumns = {
   id: meetings.id,
@@ -58,44 +68,13 @@ function omitAdmissionCount<
   return responseMeeting;
 }
 
-async function closeOpenAttendance(meetingId: string, endedAt: Date): Promise<void> {
-  await db
-    .update(attendanceLogs)
-    .set({
-      leftAt: endedAt,
-      leftAtInferred: true,
-      durationSeconds: sql<number>`GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (${endedAt} - ${attendanceLogs.joinedAt})))::int)`,
-    })
-    .where(and(eq(attendanceLogs.meetingId, meetingId), isNull(attendanceLogs.leftAt)));
-}
-
-async function waitForMeetingAdmissionsToDrain(meetingId: string): Promise<boolean> {
-  const deadline = Date.now() + 15_000;
-  await recoverExpiredMeetingAdmissions();
-
-  while (Date.now() < deadline) {
-    const [meeting] = await db
-      .select({ admissionCount: meetings.admissionCount })
-      .from(meetings)
-      .where(eq(meetings.id, meetingId))
-      .limit(1);
-    if (!meeting || meeting.admissionCount === 0) {
-      return Boolean(meeting);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  await recoverExpiredMeetingAdmissions();
-  const [meeting] = await db
-    .select({ admissionCount: meetings.admissionCount })
-    .from(meetings)
-    .where(eq(meetings.id, meetingId))
-    .limit(1);
-  return Boolean(meeting && meeting.admissionCount === 0);
-}
-
 export async function createMeeting(req: Request, res: Response): Promise<void> {
-  const parsed = createMeetingSchema.safeParse(req.body);
+  const body =
+    typeof req.body === 'object' && req.body !== null && !Array.isArray(req.body)
+      ? req.body
+      : {};
+  const groupId = req.params.groupId ?? req.body?.groupId ?? req.query?.groupId;
+  const parsed = createMeetingSchema.safeParse({ ...body, groupId });
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid meeting details.', details: parsed.error.issues });
     return;
@@ -114,8 +93,6 @@ export async function createMeeting(req: Request, res: Response): Promise<void> 
   const scheduledAt = new Date(parsed.data.scheduledAt);
   const occurrenceCount = parsed.data.isRecurring ? (parsed.data.recurringWeeks ?? 2) : 1;
   const seriesId = parsed.data.isRecurring ? randomUUID() : null;
-  const durationMs = parsed.data.durationMinutes * 60_000;
-  const gracePeriodMs = 30 * 60_000;
   const rows = Array.from({ length: occurrenceCount }, (_, index) => {
     const occurrenceScheduledAt = new Date(scheduledAt.getTime() + index * 7 * 24 * 60 * 60_000);
     return {
@@ -126,7 +103,7 @@ export async function createMeeting(req: Request, res: Response): Promise<void> 
       description: parsed.data.agenda ?? null,
       recordAudio: parsed.data.recordAudio,
       scheduledAt: occurrenceScheduledAt,
-      expiresAt: new Date(occurrenceScheduledAt.getTime() + durationMs + gracePeriodMs),
+      expiresAt: new Date(occurrenceScheduledAt.getTime() + parsed.data.durationMinutes * 60 * 1000),
       livekitRoomName: `meetmind-${randomUUID()}`,
       seriesId,
     };
@@ -252,16 +229,43 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     res.status(404).json({ error: 'Meeting not found.' });
     return;
   }
-  if (
-    meeting.status === 'CANCELLED' ||
-    meeting.status === 'ENDING' ||
-    meeting.status === 'ENDED'
-  ) {
-    res.status(400).json({ error: 'This meeting is no longer available.' });
+
+  const parsedBody = joinMeetingSchema.safeParse(req.body ?? {});
+  if (!parsedBody.success) {
+    res.status(400).json({ error: 'Invalid meeting join details.' });
     return;
   }
-  if (meeting.expiresAt && new Date() > meeting.expiresAt) {
-    res.status(410).json({ error: 'This meeting link has expired.' });
+  if (parsedBody.data.groupJoinToken) {
+    const jwtSecret = getJwtSecret();
+    if (!jwtSecret) {
+      res.status(500).json({ error: 'JWT authentication is not configured.' });
+      return;
+    }
+
+    const claims = verifyTelegramGroupJoinToken(parsedBody.data.groupJoinToken, jwtSecret);
+    if (
+      !claims ||
+      claims.groupId !== meeting.groupId ||
+      claims.meetingId !== meeting.id
+    ) {
+      res.status(401).json({ error: 'Invalid or expired meeting link.' });
+      return;
+    }
+  }
+
+  if (meeting.status === 'ENDED' || meeting.status === 'CANCELLED') {
+    res.status(410).json({ error: 'This meeting is no longer available.' });
+    return;
+  }
+  const now = new Date();
+  if (now < meeting.scheduledAt) {
+    res.status(403).json({
+      error: 'Meeting has not started yet.',
+    });
+    return;
+  }
+  if (meeting.status === 'ENDING') {
+    res.status(409).json({ error: 'This meeting is ending.' });
     return;
   }
 
@@ -347,12 +351,22 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
   }
 
   const livekitUrl = process.env.LIVEKIT_URL;
-  if (
-    !livekitUrl ||
-    !process.env.LIVEKIT_API_KEY ||
-    !process.env.LIVEKIT_API_SECRET ||
-    !meeting.livekitRoomName
-  ) {
+  const livekitApiKey = process.env.LIVEKIT_API_KEY;
+  const livekitApiSecret = process.env.LIVEKIT_API_SECRET;
+  if (!livekitUrl?.trim()) {
+    console.error(`LiveKit is unavailable for meeting ${meeting.id}; LIVEKIT_URL is missing.`);
+    res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
+    return;
+  }
+  if (!livekitApiKey?.trim() || !livekitApiSecret?.trim()) {
+    console.error(
+      `LiveKit is unavailable for meeting ${meeting.id}; API credentials are missing.`,
+    );
+    res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
+    return;
+  }
+  if (!meeting.livekitRoomName) {
+    console.error(`Meeting ${meeting.id} has no LiveKit room name.`);
     res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
     return;
   }
@@ -379,16 +393,16 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       res.status(404).json({ error: 'Meeting not found.' });
       return;
     }
-    if (
-      currentMeeting.status === 'CANCELLED' ||
-      currentMeeting.status === 'ENDING' ||
-      currentMeeting.status === 'ENDED'
-    ) {
-      res.status(400).json({ error: 'This meeting is no longer available.' });
+    if (currentMeeting.status === 'ENDED' || currentMeeting.status === 'CANCELLED') {
+      res.status(410).json({ error: 'This meeting is no longer available.' });
       return;
     }
-    if (currentMeeting.expiresAt && new Date() > currentMeeting.expiresAt) {
-      res.status(410).json({ error: 'This meeting link has expired.' });
+    if (currentMeeting.status === 'ENDING') {
+      res.status(409).json({ error: 'This meeting is ending.' });
+      return;
+    }
+    if (new Date() < currentMeeting.scheduledAt) {
+      res.status(403).json({ error: 'Meeting has not started yet.' });
       return;
     }
     if (!currentMeeting.livekitRoomName) {
@@ -510,122 +524,155 @@ async function revokeAndDeleteMeetingRoom(
     .from(meetingAccessTokenIssuances)
     .where(eq(meetingAccessTokenIssuances.meetingId, meetingId));
 
-  await revokeMeetingAccessTokens(
-    roomName,
-    issuedTokens.map(({ participantIdentity }) => participantIdentity),
-  );
+  let revokeFailed = false;
+  let revokeError: unknown;
+  try {
+    await revokeMeetingAccessTokens(
+      roomName,
+      issuedTokens.map(({ participantIdentity }) => participantIdentity),
+    );
+  } catch (error) {
+    revokeFailed = true;
+    revokeError = error;
+  }
+
   await deleteLiveKitRoom(roomName);
+  if (revokeFailed) {
+    throw revokeError;
+  }
 }
 
 export async function endMeeting(req: Request, res: Response): Promise<void> {
   const requestedMeeting = req.meeting!;
-  const shutdownRequestedAt = new Date();
-  const [endingMeeting] = await db
-    .update(meetings)
-    .set({
-      status: 'ENDING',
-      shutdownAt: sql`COALESCE(${meetings.shutdownAt}, ${shutdownRequestedAt})`,
-      updatedAt: shutdownRequestedAt,
-    })
-    .where(
-      and(
-        eq(meetings.id, requestedMeeting.id),
-        inArray(meetings.status, ['SCHEDULED', 'LIVE', 'ENDING', 'CANCELLED']),
-      ),
-    )
-    .returning();
+  const endedAt = new Date();
+  let endedMeeting = requestedMeeting;
+  let shouldAnnounceEnded = false;
 
-  if (!endingMeeting) {
-    const [currentMeeting] = await db
-      .select()
-      .from(meetings)
-      .where(eq(meetings.id, requestedMeeting.id))
-      .limit(1);
-    if (!currentMeeting) {
-      res.status(404).json({ error: 'Meeting not found.' });
-      return;
+  if (requestedMeeting.status !== 'ENDED') {
+    const [updatedMeeting] = (
+      await db.execute<{
+        id: string;
+        groupId: string;
+        title: string;
+        livekitRoomName: string | null;
+        startedAt: string | null;
+        endedAt: string;
+        shutdownAt: string;
+        updatedAt: string;
+      }>(sql`
+        WITH ended_meeting AS (
+          UPDATE ${meetings}
+          SET
+            status = 'ENDED',
+            ended_at = ${endedAt},
+            shutdown_at = COALESCE(${meetings.shutdownAt}, ${endedAt}),
+            updated_at = ${endedAt}
+          WHERE
+            ${meetings.id} = ${requestedMeeting.id}
+            AND ${meetings.status} IN ('SCHEDULED', 'LIVE', 'ENDING', 'CANCELLED')
+          RETURNING
+            ${meetings.id} AS id,
+            ${meetings.groupId} AS "groupId",
+            ${meetings.title} AS title,
+            ${meetings.livekitRoomName} AS "livekitRoomName",
+            ${meetings.startedAt} AS "startedAt",
+            ${meetings.endedAt} AS "endedAt",
+            ${meetings.shutdownAt} AS "shutdownAt",
+            ${meetings.updatedAt} AS "updatedAt"
+        ),
+        closed_attendance AS (
+          UPDATE ${attendanceLogs} AS attendance
+          SET
+            "left_at" = ${endedAt},
+            "left_at_inferred" = true,
+            "duration_seconds" = GREATEST(
+              0,
+              FLOOR(EXTRACT(EPOCH FROM (${endedAt} - attendance."joined_at")))::int
+            )
+          FROM ended_meeting
+          WHERE
+            attendance."meeting_id" = ended_meeting.id
+            AND attendance."left_at" IS NULL
+          RETURNING attendance."id"
+        ),
+        audit AS (
+          INSERT INTO ${auditLogs} ("group_id", "actor_id", "action", "metadata")
+          SELECT
+            "groupId",
+            ${req.user!.id},
+            'MEETING_ENDED',
+            jsonb_build_object('meetingId', id)
+          FROM ended_meeting
+          RETURNING "id"
+        )
+        SELECT * FROM ended_meeting
+      `)
+    ).rows;
+
+    if (updatedMeeting) {
+      endedMeeting = {
+        ...requestedMeeting,
+        ...updatedMeeting,
+        startedAt: updatedMeeting.startedAt
+          ? new Date(updatedMeeting.startedAt)
+          : null,
+        endedAt: new Date(updatedMeeting.endedAt),
+        shutdownAt: new Date(updatedMeeting.shutdownAt),
+        updatedAt: new Date(updatedMeeting.updatedAt),
+        status: 'ENDED',
+      };
+      shouldAnnounceEnded = true;
+    } else {
+      const [currentMeeting] = await db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, requestedMeeting.id))
+        .limit(1);
+      if (!currentMeeting) {
+        res.status(404).json({ error: 'Meeting not found.' });
+        return;
+      }
+      if (currentMeeting.status !== 'ENDED') {
+        res.status(409).json({ error: 'Meeting state changed while it was ending.' });
+        return;
+      }
+      endedMeeting = currentMeeting;
     }
-    if (currentMeeting.status === 'ENDED') {
-      res.json({ meeting: omitAdmissionCount(currentMeeting) });
-      return;
-    }
-    res.json({ meeting: omitAdmissionCount(currentMeeting) });
+  }
+
+  const [group] = await db
+    .select({ telegramChatId: telegramGroups.telegramGroupId })
+    .from(telegramGroups)
+    .where(eq(telegramGroups.id, endedMeeting.groupId))
+    .limit(1);
+  if (!group) {
+    res.status(404).json({ error: 'Meeting group not found.' });
     return;
   }
 
-  if (!(await waitForMeetingAdmissionsToDrain(endingMeeting.id))) {
-    res
-      .status(503)
-      .json({ error: 'Meeting admissions are still completing. Retry ending the meeting.' });
+  let roomCleanupError: unknown;
+  try {
+    await revokeAndDeleteMeetingRoom(
+      endedMeeting.id,
+      endedMeeting.livekitRoomName,
+    );
+  } catch (error) {
+    roomCleanupError = error;
+    console.error(`Failed to disconnect LiveKit room for meeting ${endedMeeting.id}:`, error);
+  }
+
+  if (shouldAnnounceEnded) {
+    await announceMeetingEndedToGroup(group.telegramChatId, endedMeeting.title);
+  }
+
+  if (roomCleanupError) {
+    res.status(502).json({
+      error: 'The meeting ended, but its LiveKit room could not be fully disconnected. Retry ending the meeting.',
+    });
     return;
   }
 
-  await revokeAndDeleteMeetingRoom(
-    endingMeeting.id,
-    endingMeeting.livekitRoomName,
-  );
-
-  const now = new Date();
-  const shutdownAt = endingMeeting.shutdownAt ?? shutdownRequestedAt;
-  await closeOpenAttendance(endingMeeting.id, shutdownAt);
-
-  const [latestToken] = await db
-    .select({
-      expiresAt: sql<string | null>`MAX(${meetingAccessTokenIssuances.tokenExpiresAt})`,
-    })
-    .from(meetingAccessTokenIssuances)
-    .where(eq(meetingAccessTokenIssuances.meetingId, endingMeeting.id));
-  if (latestToken?.expiresAt && new Date(latestToken.expiresAt) > now) {
-    res
-      .status(503)
-      .json({ error: 'Meeting access tokens are still valid. Retry ending the meeting later.' });
-    return;
-  }
-
-  const [ended] = (
-    await db.execute<{ id: string }>(sql`
-      WITH ended_meeting AS (
-        UPDATE ${meetings}
-        SET status = 'ENDED', ended_at = ${now}, updated_at = ${now}
-        WHERE id = ${endingMeeting.id} AND status = 'ENDING'
-        RETURNING id, group_id
-      ),
-      audit AS (
-        INSERT INTO ${auditLogs} ("group_id", "actor_id", "action", "metadata")
-        SELECT
-          group_id,
-          ${req.user!.id},
-          'MEETING_ENDED',
-          jsonb_build_object('meetingId', id)
-        FROM ended_meeting
-        RETURNING "id"
-      )
-      SELECT id FROM ended_meeting
-    `)
-  ).rows;
-
-  if (!ended) {
-    const [currentMeeting] = await db
-      .select()
-      .from(meetings)
-      .where(eq(meetings.id, endingMeeting.id))
-      .limit(1);
-    if (currentMeeting?.status === 'ENDED') {
-      res.json({ meeting: omitAdmissionCount(currentMeeting) });
-      return;
-    }
-    res.status(409).json({ error: 'Meeting state changed while it was ending.' });
-    return;
-  }
-
-  res.json({
-    meeting: omitAdmissionCount({
-      ...endingMeeting,
-      status: 'ENDED',
-      endedAt: now,
-      updatedAt: now,
-    }),
-  });
+  res.json({ meeting: omitAdmissionCount(endedMeeting) });
 }
 
 export async function getMeetingAttendance(req: Request, res: Response): Promise<void> {

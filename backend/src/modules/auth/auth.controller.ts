@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, ilike } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { groupMemberships, users } from '../../db/schema/users.schema.js';
 import { syncUserGroupMemberships } from '../../services/telegram.service.js';
@@ -131,18 +131,39 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
 
   const parsed = devLoginSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid Telegram ID.' });
+    res.status(400).json({ error: 'Enter a Telegram username or numeric ID.' });
+    return;
+  }
+
+  const identifier =
+    parsed.data.identifier ??
+    (parsed.data.telegramId === undefined ? '' : String(parsed.data.telegramId));
+  const clean = identifier.trim().replace(/^@/, '');
+  if (!clean) {
+    res.status(400).json({ error: 'Enter a Telegram username or numeric ID.' });
     return;
   }
 
   const [user] = await db
     .select()
     .from(users)
-    .where(eq(users.telegramUserId, String(parsed.data.telegramId)))
+    .where(
+      /^\d+$/.test(clean)
+        ? eq(users.telegramUserId, clean)
+        : ilike(users.telegramUsername, clean.replace(/[\\%_]/g, '\\$&')),
+    )
     .limit(1);
 
-  if (!user || user.isBanned) {
+  if (!user) {
     res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  if (user.isBanned) {
+    res.status(403).json({ error: 'This account is banned.' });
+    return;
+  }
+  if (!user.telegramUserId) {
+    res.status(404).json({ error: 'Telegram account was not found for this user.' });
     return;
   }
 
@@ -152,7 +173,7 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  await syncUserGroupMemberships(user.id, user.telegramUserId!);
+  await syncUserGroupMemberships(user.id, user.telegramUserId);
 
   res.json({
     token: signAuthToken(user.id, jwtSecret),

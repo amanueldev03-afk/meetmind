@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useGetIdentity } from '@refinedev/core';
 import axios from 'axios';
 import { LoaderCircle, Video } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { DisconnectReason } from 'livekit-client';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useGroupContext } from '../../components/layout/GroupContext';
 import { LiveRoom } from '../../components/live-room/LiveRoom';
@@ -24,6 +25,8 @@ interface JoinError {
 export function LiveMeetingPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const groupJoinToken = searchParams.get('t');
   const { data: identity } = useGetIdentity<AuthIdentity>();
   const { selectedGroup } = useGroupContext();
   const [room, setRoom] = useState<JoinMeetingResponse | null>(null);
@@ -31,8 +34,15 @@ export function LiveMeetingPage() {
   const [joinError, setJoinError] = useState<JoinError | null>(null);
   const [endingMeetingId, setEndingMeetingId] = useState<string | null>(null);
   const [disconnected, setDisconnected] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const activeMeetingId = useRef(id);
+  const endingByCurrentHost = useRef(false);
   activeMeetingId.current = id;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!id) {
@@ -45,11 +55,14 @@ export function LiveMeetingPage() {
     setLoading(true);
     setJoinError(null);
     setRoom(null);
+    setDisconnected(false);
+    setEndingMeetingId(null);
+    endingByCurrentHost.current = false;
 
     apiClient
       .post<JoinMeetingResponse>(
         `/api/meetings/${encodeURIComponent(id)}/join`,
-        {},
+        groupJoinToken ? { groupJoinToken } : {},
         { signal: controller.signal },
       )
       .then((response) => {
@@ -61,11 +74,17 @@ export function LiveMeetingPage() {
         }
 
         const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-        const message = axios.isAxiosError<{ error?: string }>(error)
-          ? error.response?.data?.error ?? error.message
-          : error instanceof Error
-            ? error.message
-            : 'Could not join this meeting.';
+        const backendError = axios.isAxiosError<{ error?: unknown }>(error)
+          ? error.response?.data?.error
+          : undefined;
+        let message = 'Could not join this meeting.';
+        if (typeof backendError === 'string') {
+          message = backendError;
+        } else if (axios.isAxiosError(error)) {
+          message = error.message;
+        } else if (error instanceof Error) {
+          message = error.message;
+        }
         setJoinError({ message, status });
       })
       .finally(() => {
@@ -75,7 +94,7 @@ export function LiveMeetingPage() {
       });
 
     return () => controller.abort();
-  }, [id]);
+  }, [groupJoinToken, id]);
 
   async function endMeeting() {
     const meetingId = id;
@@ -83,15 +102,17 @@ export function LiveMeetingPage() {
       return;
     }
 
+    endingByCurrentHost.current = true;
     setEndingMeetingId(meetingId);
     try {
       await apiClient.post(`/api/meetings/${encodeURIComponent(meetingId)}/end`);
       if (activeMeetingId.current !== meetingId) {
         return;
       }
-      toast.success('Meeting ended for everyone.');
+      toast.success('Meeting ended');
       navigate('/meetings');
     } catch (error) {
+      endingByCurrentHost.current = false;
       if (activeMeetingId.current !== meetingId) {
         return;
       }
@@ -167,11 +188,7 @@ export function LiveMeetingPage() {
               disabled={ending}
               onClick={() => void endMeeting()}
             >
-              {ending
-                ? 'Ending meeting…'
-                : disconnected
-                  ? 'Retry Ending Meeting'
-                  : 'End Meeting for All'}
+              {ending ? 'Ending meeting…' : 'End Meeting'}
             </Button>
           )}
         </div>
@@ -181,8 +198,29 @@ export function LiveMeetingPage() {
         livekitUrl={room.livekitUrl}
         token={room.token}
         recordAudio={room.meeting.recordAudio}
-        onDisconnected={() => {
+        showScheduledWarning={
+          room.meeting.status === 'LIVE' &&
+          room.meeting.expiresAt !== null &&
+          new Date(room.meeting.expiresAt).getTime() - now > 0 &&
+          new Date(room.meeting.expiresAt).getTime() - now <= 10 * 60_000
+        }
+        showOvertimeWarning={
+          room.meeting.status === 'LIVE' &&
+          room.meeting.expiresAt !== null &&
+          now >= new Date(room.meeting.expiresAt).getTime()
+        }
+        onDisconnected={(reason) => {
+          if (activeMeetingId.current !== room.meeting.id) {
+            return;
+          }
           setDisconnected(true);
+          if (reason === DisconnectReason.ROOM_DELETED) {
+            if (!endingByCurrentHost.current) {
+              toast.info('The host has ended this meeting');
+              navigate('/meetings');
+            }
+            return;
+          }
           if (!canEndMeeting) {
             navigate('/meetings');
           }

@@ -1,7 +1,15 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Authenticated, CanAccess, Refine, useGetIdentity } from '@refinedev/core';
 import routerBindings from '@refinedev/react-router-v6';
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import { CalendarDays, CheckCheck, MessagesSquare, UsersRound } from 'lucide-react';
 import { Navbar } from './components/layout/Navbar';
 import { GroupProvider, useGroupContext } from './components/layout/GroupContext';
@@ -13,7 +21,12 @@ import { MeetingsListPage } from './features/meeting-hub/MeetingsListPage';
 import { accessControlProvider } from './providers/accessControl';
 import { authProvider } from './providers/authProvider';
 import { dataProvider } from './providers/dataProvider';
-import type { AuthIdentity } from './types/api.types';
+import { savePostLoginRedirect } from './providers/loginRedirect';
+import {
+  AUTH_TOKEN_KEY,
+  clearAuthStorage,
+  type AuthIdentity,
+} from './types/api.types';
 
 const LiveMeetingPage = lazy(() =>
   import('./features/meeting-hub/LiveMeetingPage').then((module) => ({
@@ -107,87 +120,138 @@ function GroupSettingsAccess() {
   );
 }
 
+function LoginRedirect() {
+  const location = useLocation();
+  const target = location.pathname + location.search;
+
+  useLayoutEffect(() => {
+    savePostLoginRedirect(target);
+  }, [target]);
+
+  return <Navigate to={`/login?redirect=${encodeURIComponent(target)}`} replace />;
+}
+
+function AutoTokenBootstrap({ children }: { children: ReactNode }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const autoToken = new URLSearchParams(location.search).get('autoToken');
+  const [installedToken, setInstalledToken] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (!autoToken || installedToken === autoToken) {
+      return;
+    }
+
+    clearAuthStorage();
+    localStorage.setItem(AUTH_TOKEN_KEY, autoToken);
+
+    const searchParams = new URLSearchParams(location.search);
+    searchParams.delete('autoToken');
+    navigate(
+      {
+        pathname: location.pathname,
+        search: searchParams.size > 0 ? `?${searchParams.toString()}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    );
+    setInstalledToken(autoToken);
+  }, [autoToken, installedToken, location.hash, location.pathname, location.search, navigate]);
+
+  if (autoToken && installedToken !== autoToken) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+        Verifying Telegram sign-in…
+      </div>
+    );
+  }
+
+  return children;
+}
+
 export default function App() {
   return (
     <BrowserRouter>
-      <Refine
-        routerProvider={routerBindings}
-        authProvider={authProvider}
-        dataProvider={dataProvider}
-        accessControlProvider={accessControlProvider}
-        resources={[
-          { name: 'groups', list: '/' },
-          { name: 'groupMembers', list: '/group-settings' },
-          { name: 'meetings', list: '/meetings' },
-          { name: 'actionItems', list: '/action-items' },
-          { name: 'systemAdmin', list: '/admin' },
-        ]}
-        options={{ syncWithLocation: true, warnWhenUnsavedChanges: false }}
-      >
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route
-            element={
-              <Authenticated
-                key="authenticated-workspace"
-                fallback={<Navigate to="/login" replace />}
-                loading={
-                  <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
-                    Checking your session…
-                  </div>
-                }
-              >
-                <GroupProvider>
-                  <WorkspaceLayout />
-                </GroupProvider>
-              </Authenticated>
-            }
-          >
-            <Route index element={<DashboardPage />} />
-            <Route path="meetings" element={<MeetingsListPage />} />
+      <AutoTokenBootstrap>
+        <Refine
+          routerProvider={routerBindings}
+          authProvider={authProvider}
+          dataProvider={dataProvider}
+          accessControlProvider={accessControlProvider}
+          resources={[
+            { name: 'groups', list: '/' },
+            { name: 'groupMembers', list: '/group-settings' },
+            { name: 'meetings', list: '/meetings' },
+            { name: 'actionItems', list: '/action-items' },
+            { name: 'systemAdmin', list: '/admin' },
+          ]}
+          options={{ syncWithLocation: true, warnWhenUnsavedChanges: false }}
+        >
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
             <Route
-              path="meetings/:id/join"
               element={
-                <Suspense
-                  fallback={
-                    <div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground">
-                      Loading live meeting…
+                <Authenticated
+                  key="authenticated-workspace"
+                  fallback={<LoginRedirect />}
+                  loading={
+                    <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+                      Checking your session…
                     </div>
                   }
                 >
-                  <LiveMeetingPage />
-                </Suspense>
+                  <GroupProvider>
+                    <WorkspaceLayout />
+                  </GroupProvider>
+                </Authenticated>
               }
-            />
-            <Route
-              path="action-items"
-              element={
-                <PlaceholderPage
-                  title="Action items"
-                  description="Keep track of follow-ups from your team meetings."
-                />
-              }
-            />
-            <Route
-              path="group-settings"
-              element={<GroupSettingsAccess />}
-            />
-            <Route
-              path="admin"
-              element={
-                <CanAccess resource="systemAdmin" action="list" fallback={<Navigate to="/" replace />}>
+            >
+              <Route index element={<DashboardPage />} />
+              <Route path="meetings" element={<MeetingsListPage />} />
+              <Route
+                path="meetings/:id/join"
+                element={
+                  <Suspense
+                    fallback={
+                      <div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground">
+                        Loading live meeting…
+                      </div>
+                    }
+                  >
+                    <LiveMeetingPage />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="action-items"
+                element={
                   <PlaceholderPage
-                    title="System admin console"
-                    description="System-wide administration tools."
+                    title="Action items"
+                    description="Keep track of follow-ups from your team meetings."
                   />
-                </CanAccess>
-              }
-            />
-          </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-        <Toaster />
-      </Refine>
+                }
+              />
+              <Route
+                path="group-settings"
+                element={<GroupSettingsAccess />}
+              />
+              <Route
+                path="admin"
+                element={
+                  <CanAccess resource="systemAdmin" action="list" fallback={<Navigate to="/" replace />}>
+                    <PlaceholderPage
+                      title="System admin console"
+                      description="System-wide administration tools."
+                    />
+                  </CanAccess>
+                }
+              />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          <Toaster />
+        </Refine>
+      </AutoTokenBootstrap>
     </BrowserRouter>
   );
 }
