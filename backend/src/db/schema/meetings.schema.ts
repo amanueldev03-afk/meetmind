@@ -34,6 +34,7 @@ export const meetings = pgTable(
     description: text('description'),
     recordAudio: boolean('record_audio').notNull().default(true),
     reminderSent1h: boolean('reminder_sent_1h').notNull().default(false),
+    reminderClaimedAt: timestamp('reminder_claimed_at', { withTimezone: true }),
     startNotificationSent: boolean('start_notification_sent').notNull().default(false),
     startNotificationClaimedAt: timestamp('start_notification_claimed_at', {
       withTimezone: true,

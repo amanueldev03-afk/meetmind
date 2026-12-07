@@ -1,13 +1,20 @@
 import 'dotenv/config';
+import { AbortController } from 'abort-controller';
 import { Bot, InlineKeyboard } from 'grammy';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { auditLogs } from '../db/schema/audit.schema.js';
 import { meetings } from '../db/schema/meetings.schema.js';
-import { groupMemberships, telegramGroups, users } from '../db/schema/users.schema.js';
-import { getJwtSecret, signAuthToken } from '../modules/auth/auth.utils.js';
+import { telegramGroups, users } from '../db/schema/users.schema.js';
+import { getJwtSecret } from '../modules/auth/auth.utils.js';
+import {
+  recordTelegramMembershipDeparture,
+  recordTelegramMembershipEvent,
+  verifyAndUpdateGroupMembership,
+} from './group-membership-verification.service.js';
 import { createTelegramGroupJoinToken } from './meeting-join-token.service.js';
+import { createTelegramMeetingLoginCode } from './telegram-meeting-login-code.service.js';
 
 type TelegramMemberUser = {
   id: number;
@@ -26,7 +33,90 @@ if (!token) {
 export const bot = new Bot(token);
 
 function getFrontendBaseUrl(): string {
-  return (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const configuredUrl = process.env.FRONTEND_URL?.trim();
+  if (!configuredUrl) {
+    throw new Error('FRONTEND_URL must be configured before starting the Telegram service.');
+  }
+
+  let url: URL;
+  try {
+    url = new URL(configuredUrl);
+  } catch {
+    throw new Error('FRONTEND_URL must be a valid absolute URL.');
+  }
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('FRONTEND_URL must contain only an HTTP(S) origin.');
+  }
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (url.protocol !== 'https:' ||
+      url.hostname === 'localhost' ||
+      url.hostname.endsWith('.localhost') ||
+      url.hostname.startsWith('127.') ||
+      url.hostname === '[::1]')
+  ) {
+    throw new Error('FRONTEND_URL must be a public HTTPS origin in production.');
+  }
+
+  return url.origin;
+}
+
+const frontendBaseUrl = getFrontendBaseUrl();
+
+const botInitializationTimeoutMs = 10_000;
+let botInitialization:
+  | { controller: AbortController; promise: Promise<void> }
+  | undefined;
+let telegramInitializationStopped = false;
+
+export async function initializeTelegramBot(): Promise<void> {
+  if (bot.isInited()) {
+    return;
+  }
+  if (telegramInitializationStopped) {
+    throw new Error('Telegram bot initialization was stopped during server shutdown.');
+  }
+
+  if (!botInitialization) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, botInitializationTimeoutMs);
+    const attempt: { controller: AbortController; promise: Promise<void> } = {
+      controller,
+      promise: Promise.resolve(),
+    };
+    attempt.promise = bot.init(controller.signal)
+      .catch((error: unknown) => {
+        if (timedOut) {
+          throw new Error('Timed out initializing the Telegram bot.', { cause: error });
+        }
+        throw error;
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        if (botInitialization === attempt) {
+          botInitialization = undefined;
+        }
+      });
+    botInitialization = attempt;
+  }
+
+  await botInitialization.promise;
+}
+
+export function stopTelegramBotInitialization(): void {
+  telegramInitializationStopped = true;
+  botInitialization?.controller.abort();
 }
 
 function escapeHtml(value: string): string {
@@ -39,7 +129,7 @@ function escapeHtml(value: string): string {
 }
 
 function getMeetingJoinUrl(meetingId: string, groupJoinToken?: string): string {
-  const joinUrl = `${getFrontendBaseUrl()}/meetings/${encodeURIComponent(meetingId)}/join`;
+  const joinUrl = `${frontendBaseUrl}/meetings/${encodeURIComponent(meetingId)}/join`;
   return groupJoinToken
     ? `${joinUrl}?t=${encodeURIComponent(groupJoinToken)}`
     : joinUrl;
@@ -48,24 +138,7 @@ function getMeetingJoinUrl(meetingId: string, groupJoinToken?: string): string {
 export async function getMeetingStartDeepLink(meetingId: string): Promise<string> {
   let username = process.env.TELEGRAM_BOT_USERNAME?.trim();
   if (!username) {
-    if (!bot.isInited()) {
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          bot.init(),
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(
-              () => reject(new Error('Timed out initializing the Telegram bot.')),
-              10_000,
-            );
-          }),
-        ]);
-      } finally {
-        if (timeout !== undefined) {
-          clearTimeout(timeout);
-        }
-      }
-    }
+    await initializeTelegramBot();
     username = bot.botInfo.username;
   }
   username = username.replace(/^@/, '');
@@ -75,8 +148,8 @@ export async function getMeetingStartDeepLink(meetingId: string): Promise<string
   return `https://t.me/${username}?start=join_${encodeURIComponent(meetingId)}`;
 }
 
-function isLocalFrontendUrl(): boolean {
-  return getFrontendBaseUrl().toLowerCase().includes('localhost');
+function isSecureFrontendUrl(): boolean {
+  return new URL(frontendBaseUrl).protocol === 'https:';
 }
 
 function getMeetingJoinKeyboard(joinUrl: string): InlineKeyboard {
@@ -104,12 +177,16 @@ export async function announceMeetingToGroup(params: {
     `Agenda: ${escapeHtml(agendaPreview)}`,
     `Start Time: ${escapeHtml(params.scheduledAt.toUTCString())}`,
     `Close Time: ${escapeHtml(params.expiresAt.toUTCString())}`,
-    'Join button will be sent when the meeting starts.',
+    'The meeting room opens 3 minutes before the scheduled start.',
+    getJoinLinkText(getMeetingJoinUrl(params.meetingId)),
   ].join('\n');
 
   try {
     await bot.api.sendMessage(params.telegramChatId, message, {
       parse_mode: 'HTML',
+      ...(isSecureFrontendUrl()
+        ? { reply_markup: getMeetingJoinKeyboard(getMeetingJoinUrl(params.meetingId)) }
+        : {}),
     });
   } catch (error) {
     console.error(`Failed to announce meeting ${params.meetingId} to Telegram:`, error);
@@ -143,16 +220,15 @@ export async function sendMeetingReminderToGroup(params: {
     ? createTelegramGroupJoinToken(params.groupId, params.meetingId)
     : undefined;
   const joinUrl = params.joinUrl ?? getMeetingJoinUrl(params.meetingId, groupJoinToken);
-  const useLocalLinkFallback =
-    params.includeJoinButton && !params.joinUrl && isLocalFrontendUrl();
+  const secureJoinUrl = new URL(joinUrl).protocol === 'https:';
   const message = [
     escapeHtml(params.message),
-    ...(useLocalLinkFallback ? [getJoinLinkText(joinUrl)] : []),
+    ...(params.includeJoinButton ? [getJoinLinkText(joinUrl)] : []),
   ].join('\n');
 
   await bot.api.sendMessage(params.telegramChatId, message, {
     parse_mode: 'HTML',
-    ...(params.includeJoinButton && !useLocalLinkFallback
+    ...(params.includeJoinButton && secureJoinUrl
       ? { reply_markup: getMeetingJoinKeyboard(joinUrl) }
       : {}),
   });
@@ -201,13 +277,7 @@ async function upsertGroupMember(
     })
     .returning({ id: users.id });
 
-  await db
-    .insert(groupMemberships)
-    .values({ groupId, userId: user.id, role: 'MEMBER' })
-    .onConflictDoUpdate({
-      target: [groupMemberships.groupId, groupMemberships.userId],
-      set: { lastVerifiedAt: new Date() },
-    });
+  await recordTelegramMembershipEvent(groupId, user.id);
 }
 
 bot.on('chat_member', async (ctx) => {
@@ -242,14 +312,7 @@ bot.on('chat_member', async (ctx) => {
       .limit(1);
 
     if (user) {
-      await db
-        .delete(groupMemberships)
-        .where(
-          and(
-            eq(groupMemberships.groupId, group.id),
-            eq(groupMemberships.userId, user.id),
-          ),
-        );
+      await recordTelegramMembershipDeparture(group.id, user.id);
     }
 
     await db.insert(auditLogs).values({
@@ -282,36 +345,32 @@ export async function syncUserGroupMemberships(
     .where(eq(telegramGroups.isSuspended, false));
 
   for (const group of groups) {
-    let member;
-    try {
-      member = await bot.api.getChatMember(Number(group.telegramGroupId), Number(telegramUserId));
-    } catch {
-      continue;
-    }
-
-    if (
-      member.status === 'creator' ||
-      member.status === 'administrator' ||
-      member.status === 'member' ||
-      (member.status === 'restricted' && member.is_member)
-    ) {
-      await db
-        .insert(groupMemberships)
-        .values({ groupId: group.id, userId, role: 'MEMBER' })
-        .onConflictDoUpdate({
-          target: [groupMemberships.groupId, groupMemberships.userId],
-          set: { lastVerifiedAt: new Date() },
-        });
-    } else if (member.status === 'left' || member.status === 'kicked') {
-      await db
-        .delete(groupMemberships)
-        .where(
-          and(
-            eq(groupMemberships.groupId, group.id),
-            eq(groupMemberships.userId, userId),
-          ),
+    await verifyAndUpdateGroupMembership(group.id, userId, async () => {
+      try {
+        const member = await bot.api.getChatMember(
+          Number(group.telegramGroupId),
+          Number(telegramUserId),
         );
-    }
+        if (
+          member.status === 'creator' ||
+          member.status === 'administrator' ||
+          member.status === 'member' ||
+          (member.status === 'restricted' && member.is_member)
+        ) {
+          return true;
+        }
+        if (
+          member.status === 'left' ||
+          member.status === 'kicked' ||
+          (member.status === 'restricted' && !member.is_member)
+        ) {
+          return false;
+        }
+        return undefined;
+      } catch {
+        return undefined;
+      }
+    });
   }
 }
 
@@ -336,6 +395,7 @@ bot.command('start', async (ctx) => {
         title: meetings.title,
         status: meetings.status,
         scheduledAt: meetings.scheduledAt,
+        expiresAt: meetings.expiresAt,
         telegramChatId: telegramGroups.telegramGroupId,
         isSuspended: telegramGroups.isSuspended,
       })
@@ -356,7 +416,12 @@ bot.command('start', async (ctx) => {
       await ctx.reply('This meeting is no longer available.');
       return;
     }
-    if (meeting.scheduledAt > new Date()) {
+    if (meeting.expiresAt && new Date() >= meeting.expiresAt) {
+      await ctx.reply('This meeting has passed its close time. Request a new meeting link.');
+      return;
+    }
+    const joinOpensAt = new Date(meeting.scheduledAt.getTime() - 3 * 60_000);
+    if (new Date() < joinOpensAt) {
       await ctx.reply('This meeting has not started yet.');
       return;
     }
@@ -368,17 +433,6 @@ bot.command('start', async (ctx) => {
     }
 
     const telegramUserId = String(sender.id);
-    try {
-      if (!(await verifyGroupMembership(meeting.telegramChatId, telegramUserId))) {
-        await ctx.reply('You must be a current member of the meeting group to join.');
-        return;
-      }
-    } catch (error) {
-      console.error(`Telegram membership verification failed for user ${telegramUserId}:`, error);
-      await ctx.reply('I could not verify your group membership. Please try again later.');
-      return;
-    }
-
     const displayName = [sender.first_name, sender.last_name].filter(Boolean).join(' ');
     const [user] = await db
       .insert(users)
@@ -402,13 +456,27 @@ bot.command('start', async (ctx) => {
       return;
     }
 
-    await db
-      .insert(groupMemberships)
-      .values({ groupId: meeting.groupId, userId: user.id, role: 'MEMBER' })
-      .onConflictDoUpdate({
-        target: [groupMemberships.groupId, groupMemberships.userId],
-        set: { lastVerifiedAt: new Date() },
-      });
+    let membershipVerification: Awaited<ReturnType<typeof verifyAndUpdateGroupMembership>>;
+    try {
+      membershipVerification = await verifyAndUpdateGroupMembership(
+        meeting.groupId,
+        user.id,
+        () => verifyGroupMembership(meeting.telegramChatId, telegramUserId),
+      );
+    } catch (error) {
+      console.error(`Telegram membership verification failed for user ${telegramUserId}:`, error);
+      await ctx.reply('I could not verify your group membership. Please try again later.');
+      return;
+    }
+
+    if (membershipVerification.status === 'not_member') {
+      await ctx.reply('You must be a current member of the meeting group to join.');
+      return;
+    }
+    if (membershipVerification.status !== 'member') {
+      await ctx.reply('Your group membership changed. Please open the meeting link again.');
+      return;
+    }
 
     const jwtSecret = getJwtSecret();
     if (!jwtSecret) {
@@ -417,19 +485,20 @@ bot.command('start', async (ctx) => {
       return;
     }
 
-    const autoToken = signAuthToken(user.id, jwtSecret, '2h');
-    const joinUrl = `${getFrontendBaseUrl()}/meetings/${encodeURIComponent(meeting.id)}/join?autoToken=${encodeURIComponent(autoToken)}`;
-    if (isLocalFrontendUrl()) {
-      await ctx.reply(
+    const loginCode = await createTelegramMeetingLoginCode(user.id, meeting.id);
+    const joinUrl = `${frontendBaseUrl}/meetings/${encodeURIComponent(meeting.id)}/join#loginCode=${encodeURIComponent(loginCode)}`;
+    await ctx.reply(
+      [
+        `You are verified for "${escapeHtml(meeting.title)}".`,
         `<a href="${escapeHtml(joinUrl)}">🎥 Enter Meeting Room Now</a>`,
-        { parse_mode: 'HTML' },
-      );
-    } else {
-      await ctx.reply(`You are verified for "${escapeHtml(meeting.title)}". Tap below to enter.`, {
+      ].join('\n'),
+      {
         parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().url('🎥 Enter Meeting Room Now', joinUrl),
-      });
-    }
+        ...(isSecureFrontendUrl()
+          ? { reply_markup: new InlineKeyboard().url('🎥 Enter Meeting Room Now', joinUrl) }
+          : {}),
+      },
+    );
     return;
   }
 
@@ -495,13 +564,7 @@ bot.command('link', async (ctx) => {
     })
     .returning({ id: telegramGroups.id });
 
-  await db
-    .insert(groupMemberships)
-    .values({ groupId: group.id, userId: user.id, role: 'OWNER' })
-    .onConflictDoUpdate({
-      target: [groupMemberships.groupId, groupMemberships.userId],
-      set: { role: 'OWNER' },
-    });
+  await recordTelegramMembershipEvent(group.id, user.id, 'OWNER');
 
   await db.insert(auditLogs).values({
     groupId: group.id,

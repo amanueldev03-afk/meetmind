@@ -8,8 +8,10 @@ export function ConsentBanner() {
     >
       <AlertTriangle className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
       <div>
-        <p className="font-semibold">AI Recording &amp; Transcription Active</p>
-        <p className="mt-0.5 text-sm">Audio is being captured for meeting notes.</p>
+        <p className="font-semibold">Audio recording preference enabled</p>
+        <p className="mt-0.5 text-sm">
+          This setting is saved for the meeting; this room does not currently capture or transcribe audio.
+        </p>
       </div>
       <Mic className="ml-auto mt-0.5 size-5 shrink-0" aria-hidden="true" />
     </div>

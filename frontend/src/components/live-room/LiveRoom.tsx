@@ -6,18 +6,22 @@ import { ConsentBanner } from './ConsentBanner';
 interface LiveRoomProps {
   livekitUrl: string;
   token: string;
+  connect: boolean;
   recordAudio: boolean;
   showScheduledWarning: boolean;
   showOvertimeWarning: boolean;
+  onError: (error: Error) => void;
   onDisconnected: (reason?: DisconnectReason) => void;
 }
 
 export function LiveRoom({
   livekitUrl,
   token,
+  connect,
   recordAudio,
   showScheduledWarning,
   showOvertimeWarning,
+  onError,
   onDisconnected,
 }: LiveRoomProps) {
   return (
@@ -42,9 +46,10 @@ export function LiveRoom({
       <LiveKitRoom
         serverUrl={livekitUrl}
         token={token}
-        connect={true}
+        connect={connect}
         video={true}
         audio={true}
+        onError={onError}
         onDisconnected={onDisconnected}
         data-lk-theme="default"
         className="min-h-0 flex-1"

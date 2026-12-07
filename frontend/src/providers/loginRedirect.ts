@@ -1,14 +1,23 @@
 const postLoginRedirectKey = 'postLoginRedirect';
 const meetingJoinPathPattern = /^\/meetings\/[^/?#]+\/join(?:\?[^#]*)?$/;
 
+function isSafeRedirectPath(path: string): boolean {
+  return path.startsWith('/') && !path.startsWith('//') && !path.includes('\\');
+}
+
 export function savePostLoginRedirect(path: string): void {
   if (meetingJoinPathPattern.test(path)) {
     localStorage.setItem(postLoginRedirectKey, path);
+  } else if (isSafeRedirectPath(path)) {
+    localStorage.removeItem(postLoginRedirectKey);
   }
 }
 
 export function getPostLoginRedirect(candidate?: string | null): string | null {
-  if (candidate && meetingJoinPathPattern.test(candidate)) {
+  if (candidate && isSafeRedirectPath(candidate)) {
+    if (!meetingJoinPathPattern.test(candidate)) {
+      localStorage.removeItem(postLoginRedirectKey);
+    }
     return candidate;
   }
 
@@ -17,7 +26,7 @@ export function getPostLoginRedirect(candidate?: string | null): string | null {
 }
 
 export function consumePostLoginRedirect(candidate?: string | null): string | null {
-  const redirect = getPostLoginRedirect(candidate) ?? getPostLoginRedirect();
+  const redirect = getPostLoginRedirect(candidate);
   localStorage.removeItem(postLoginRedirectKey);
   return redirect;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useGetIdentity } from '@refinedev/core';
 import axios from 'axios';
 import { LoaderCircle, Video } from 'lucide-react';
@@ -32,12 +32,22 @@ export function LiveMeetingPage() {
   const [room, setRoom] = useState<JoinMeetingResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [joinError, setJoinError] = useState<JoinError | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [joinAttempt, setJoinAttempt] = useState(0);
   const [endingMeetingId, setEndingMeetingId] = useState<string | null>(null);
   const [disconnected, setDisconnected] = useState(false);
+  const [connectRoom, setConnectRoom] = useState(true);
   const [now, setNow] = useState(() => Date.now());
   const activeMeetingId = useRef(id);
+  const endRequestId = useRef(0);
   const endingByCurrentHost = useRef(false);
   activeMeetingId.current = id;
+
+  useLayoutEffect(() => {
+    return () => {
+      endRequestId.current += 1;
+    };
+  }, [id]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -54,8 +64,10 @@ export function LiveMeetingPage() {
     const controller = new AbortController();
     setLoading(true);
     setJoinError(null);
+    setConnectionError(null);
     setRoom(null);
     setDisconnected(false);
+    setConnectRoom(true);
     setEndingMeetingId(null);
     endingByCurrentHost.current = false;
 
@@ -94,7 +106,7 @@ export function LiveMeetingPage() {
       });
 
     return () => controller.abort();
-  }, [groupJoinToken, id]);
+  }, [groupJoinToken, id, joinAttempt]);
 
   async function endMeeting() {
     const meetingId = id;
@@ -102,20 +114,27 @@ export function LiveMeetingPage() {
       return;
     }
 
+    const requestId = ++endRequestId.current;
     endingByCurrentHost.current = true;
     setEndingMeetingId(meetingId);
     try {
       await apiClient.post(`/api/meetings/${encodeURIComponent(meetingId)}/end`);
-      if (activeMeetingId.current !== meetingId) {
+      if (
+        endRequestId.current !== requestId ||
+        activeMeetingId.current !== meetingId
+      ) {
         return;
       }
       toast.success('Meeting ended');
       navigate('/meetings');
     } catch (error) {
-      endingByCurrentHost.current = false;
-      if (activeMeetingId.current !== meetingId) {
+      if (
+        endRequestId.current !== requestId ||
+        activeMeetingId.current !== meetingId
+      ) {
         return;
       }
+      endingByCurrentHost.current = false;
       const message = axios.isAxiosError<{ error?: string }>(error)
         ? error.response?.data?.error ?? error.message
         : error instanceof Error
@@ -123,7 +142,12 @@ export function LiveMeetingPage() {
           : 'Could not end the meeting.';
       toast.error(message);
     } finally {
-      setEndingMeetingId((current) => (current === meetingId ? null : current));
+      if (
+        endRequestId.current === requestId &&
+        activeMeetingId.current === meetingId
+      ) {
+        setEndingMeetingId((current) => (current === meetingId ? null : current));
+      }
     }
   }
 
@@ -132,6 +156,29 @@ export function LiveMeetingPage() {
     ? identity?.memberships.find((membership) => membership.groupId === room.meeting.groupId)?.role
     : selectedGroup?.role;
   const canEndMeeting = meetingRole === 'OWNER' || meetingRole === 'MANAGER';
+  const handleRoomError = useCallback((error: Error) => {
+    const meetingId = room?.meeting.id;
+    if (meetingId && activeMeetingId.current === meetingId) {
+      setConnectionError(error.message);
+    }
+  }, [room?.meeting.id]);
+  const handleRoomDisconnected = useCallback((reason?: DisconnectReason) => {
+    const meetingId = room?.meeting.id;
+    if (!meetingId || activeMeetingId.current !== meetingId) {
+      return;
+    }
+    setDisconnected(true);
+    if (reason === DisconnectReason.CLIENT_INITIATED) {
+      setConnectRoom(false);
+    }
+    if (reason === DisconnectReason.ROOM_DELETED) {
+      if (!endingByCurrentHost.current) {
+        toast.info('The host has ended this meeting');
+        navigate('/meetings');
+      }
+      return;
+    }
+  }, [navigate, room?.meeting.id]);
 
   if (loading) {
     return (
@@ -197,6 +244,7 @@ export function LiveMeetingPage() {
       <LiveRoom
         livekitUrl={room.livekitUrl}
         token={room.token}
+        connect={connectRoom}
         recordAudio={room.meeting.recordAudio}
         showScheduledWarning={
           room.meeting.status === 'LIVE' &&
@@ -209,27 +257,48 @@ export function LiveMeetingPage() {
           room.meeting.expiresAt !== null &&
           now >= new Date(room.meeting.expiresAt).getTime()
         }
-        onDisconnected={(reason) => {
-          if (activeMeetingId.current !== room.meeting.id) {
-            return;
-          }
-          setDisconnected(true);
-          if (reason === DisconnectReason.ROOM_DELETED) {
-            if (!endingByCurrentHost.current) {
-              toast.info('The host has ended this meeting');
-              navigate('/meetings');
-            }
-            return;
-          }
-          if (!canEndMeeting) {
-            navigate('/meetings');
-          }
-        }}
+        onError={handleRoomError}
+        onDisconnected={handleRoomDisconnected}
       />
-      {disconnected && canEndMeeting && (
-        <p role="status" className="text-sm text-muted-foreground">
-          You are disconnected. If meeting shutdown is still pending, retry ending the meeting.
-        </p>
+      {connectionError && (
+        <div role="alert" className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-destructive">
+            Could not connect to the meeting room: {connectionError}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setConnectionError(null);
+              setJoinAttempt((attempt) => attempt + 1);
+            }}
+          >
+            Retry connection
+          </Button>
+        </div>
+      )}
+      {disconnected && (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="status" className="text-sm text-muted-foreground">
+            You are disconnected from this meeting.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setDisconnected(false);
+              setConnectionError(null);
+              setJoinAttempt((attempt) => attempt + 1);
+            }}
+          >
+            Rejoin Meeting
+          </Button>
+          {canEndMeeting && (
+            <p className="text-sm text-muted-foreground">
+              If meeting shutdown is still pending, use End Meeting to retry.
+            </p>
+          )}
+        </div>
       )}
       <AttendanceTab meetingId={room.meeting.id} />
     </div>

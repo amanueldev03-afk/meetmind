@@ -5,8 +5,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-  "dev": "NODE_ENV=development tsx watch src/index.ts",
-  "build": "tsc",
+   "dev": "NODE_OPTIONS=--dns-result-order=ipv4first NODE_ENV=development tsx watch src/index.ts",
+   "build": "NODE_OPTIONS=--dns-result-order=ipv4first tsc",
   "db:generate": "drizzle-kit generate",
   "db:migrate": "drizzle-kit migrate",
   "db:push": "drizzle-kit push",
@@ -19,6 +19,7 @@
   "dependencies": {
     "@arcjet/node": "^1.15.0",
     "@neondatabase/serverless": "^1.2.1",
+    "abort-controller": "^3.0.0",
     "cloudinary": "^2.11.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",

@@ -37,7 +37,8 @@ export async function reserveMeetingAdmission(
       WHERE
         ${meetings.id} = ${meetingId}
         AND ${meetings.status} IN ('SCHEDULED', 'LIVE')
-        AND ${meetings.scheduledAt} <= clock_timestamp()
+        AND ${meetings.scheduledAt} - INTERVAL '3 minutes' <= clock_timestamp()
+        AND (${meetings.expiresAt} IS NULL OR ${meetings.expiresAt} > clock_timestamp())
         AND ${meetings.livekitRoomName} IS NOT NULL
         AND ${telegramGroups.isSuspended} = false
         AND ${groupMemberships.userId} = ${userId}
@@ -102,27 +103,67 @@ export async function commitMeetingAdmission(
   participantIdentity: string,
   tokenExpiresAt: Date,
   isHost: boolean,
-): Promise<boolean> {
-  const result = await db.execute<{ id: string }>(sql`
+): Promise<{ previousTokenExpiresAt: Date | null } | undefined> {
+  const result = await db.execute<{
+    id: string;
+    previousTokenExpiresAt: string | null;
+  }>(sql`
     WITH renewed AS (
       UPDATE "meeting_admission_reservations"
       SET "expires_at" = clock_timestamp() + (${admissionLeaseMs} * INTERVAL '1 millisecond')
       WHERE "id" = ${reservationId} AND "expires_at" > clock_timestamp()
       RETURNING "meeting_id"
     ),
+    prior_issuance AS MATERIALIZED (
+      SELECT "token_expires_at"
+      FROM "meeting_access_token_issuances"
+      WHERE
+        "meeting_id" = (SELECT "meeting_id" FROM renewed)
+        AND "participant_identity" = ${participantIdentity}
+      FOR UPDATE
+    ),
+    current_membership AS MATERIALIZED (
+      SELECT
+        ${groupMemberships.groupId},
+        ${groupMemberships.userId},
+        ${groupMemberships.role},
+        renewed.meeting_id
+      FROM ${groupMemberships}
+      INNER JOIN renewed ON true
+      INNER JOIN ${meetings}
+        ON ${meetings.id} = renewed.meeting_id
+      WHERE
+        ${groupMemberships.userId} = ${participantIdentity}::uuid
+        AND ${meetings.groupId} = ${groupMemberships.groupId}
+      FOR UPDATE OF ${groupMemberships}
+    ),
+    current_group AS MATERIALIZED (
+      SELECT
+        ${telegramGroups.id} AS group_id,
+        ${telegramGroups.isSuspended} AS is_suspended,
+        renewed.meeting_id
+      FROM ${telegramGroups}
+      INNER JOIN renewed ON true
+      INNER JOIN ${meetings}
+        ON ${meetings.id} = renewed.meeting_id
+        AND ${meetings.groupId} = ${telegramGroups.id}
+      FOR SHARE OF ${telegramGroups}
+    ),
     marked AS (
       UPDATE ${meetings}
       SET has_issued_admission = true
       FROM renewed
-      INNER JOIN ${groupMemberships}
-        ON ${groupMemberships.userId} = ${participantIdentity}::uuid
-      INNER JOIN ${telegramGroups}
-        ON ${telegramGroups.id} = ${groupMemberships.groupId}
+      INNER JOIN current_membership
+        ON current_membership.meeting_id = renewed.meeting_id
+      INNER JOIN current_group
+        ON current_group.group_id = current_membership.group_id
+        AND current_group.meeting_id = renewed.meeting_id
       WHERE
         ${meetings.id} = renewed.meeting_id
-        AND ${groupMemberships.groupId} = ${meetings.groupId}
-        AND ${telegramGroups.isSuspended} = false
-        AND (${groupMemberships.role} IN ('OWNER', 'MANAGER')) = ${isHost}
+        AND (${meetings.expiresAt} IS NULL OR ${meetings.expiresAt} > clock_timestamp())
+        AND current_membership.group_id = ${meetings.groupId}
+        AND current_group.is_suspended = false
+        AND (current_membership.role IN ('OWNER', 'MANAGER')) = ${isHost}
         AND ${meetings.status} = 'LIVE'
       RETURNING ${meetings.id} AS id
     ),
@@ -134,6 +175,7 @@ export async function commitMeetingAdmission(
       )
       SELECT id, ${participantIdentity}, ${tokenExpiresAt}
       FROM marked
+      LEFT JOIN prior_issuance ON true
       ON CONFLICT ("meeting_id", "participant_identity")
       DO UPDATE SET "token_expires_at" = GREATEST(
         "meeting_access_token_issuances"."token_expires_at",
@@ -141,10 +183,68 @@ export async function commitMeetingAdmission(
       )
       RETURNING "meeting_id"
     )
-    SELECT id FROM marked
+    SELECT
+      marked.id,
+      (SELECT "token_expires_at" FROM prior_issuance) AS "previousTokenExpiresAt"
+    FROM marked
+    INNER JOIN issued ON issued.meeting_id = marked.id
   `);
 
-  return result.rows.length > 0;
+  const committed = result.rows[0];
+  return committed
+    ? {
+        previousTokenExpiresAt: committed.previousTokenExpiresAt
+          ? new Date(committed.previousTokenExpiresAt)
+          : null,
+      }
+    : undefined;
+}
+
+export async function rollbackMeetingAdmissionCommit(
+  reservationId: string,
+  participantIdentity: string,
+  tokenExpiresAt: Date,
+  previousTokenExpiresAt: Date | null,
+): Promise<void> {
+  await db.execute(sql`
+    WITH reservation AS (
+      SELECT "meeting_id"
+      FROM "meeting_admission_reservations"
+      WHERE "id" = ${reservationId}
+    ),
+    restored AS (
+      UPDATE "meeting_access_token_issuances"
+      SET "token_expires_at" = ${previousTokenExpiresAt}
+      WHERE
+        ${previousTokenExpiresAt}::timestamptz IS NOT NULL
+        AND "meeting_id" = (SELECT "meeting_id" FROM reservation)
+        AND "participant_identity" = ${participantIdentity}
+        AND "token_expires_at" = ${tokenExpiresAt}
+      RETURNING "meeting_id"
+    ),
+    removed AS (
+      DELETE FROM "meeting_access_token_issuances"
+      WHERE
+        ${previousTokenExpiresAt}::timestamptz IS NULL
+        AND "meeting_id" = (SELECT "meeting_id" FROM reservation)
+        AND "participant_identity" = ${participantIdentity}
+        AND "token_expires_at" = ${tokenExpiresAt}
+      RETURNING "meeting_id"
+    ),
+    changed AS (
+      SELECT "meeting_id" FROM restored
+      UNION ALL
+      SELECT "meeting_id" FROM removed
+    )
+    UPDATE ${meetings}
+    SET has_issued_admission = EXISTS (
+      SELECT 1
+      FROM "meeting_access_token_issuances"
+      WHERE "meeting_id" = ${meetings.id}
+    )
+    FROM changed
+    WHERE ${meetings.id} = changed."meeting_id"
+  `);
 }
 
 export async function releaseMeetingAdmission(
@@ -163,6 +263,7 @@ export async function releaseMeetingAdmission(
       status = CASE
         WHEN ${rollbackIfUnissued}
           AND ${meetings.status} = 'LIVE'
+          AND ${meetings.scheduledAt} > statement_timestamp()
           AND ${meetings.admissionCount} <= 1
           AND ${meetings.hasIssuedAdmission} = false
         THEN 'SCHEDULED'
@@ -171,6 +272,7 @@ export async function releaseMeetingAdmission(
       started_at = CASE
         WHEN ${rollbackIfUnissued}
           AND ${meetings.status} = 'LIVE'
+          AND ${meetings.scheduledAt} > statement_timestamp()
           AND ${meetings.admissionCount} <= 1
           AND ${meetings.hasIssuedAdmission} = false
         THEN NULL
@@ -179,6 +281,7 @@ export async function releaseMeetingAdmission(
       updated_at = CASE
         WHEN ${rollbackIfUnissued}
           AND ${meetings.status} = 'LIVE'
+          AND ${meetings.scheduledAt} > statement_timestamp()
           AND ${meetings.admissionCount} <= 1
           AND ${meetings.hasIssuedAdmission} = false
         THEN clock_timestamp()
@@ -206,6 +309,7 @@ export async function recoverExpiredMeetingAdmissions(): Promise<void> {
       admission_count = GREATEST(${meetings.admissionCount} - expired_counts.count, 0),
       status = CASE
         WHEN ${meetings.status} = 'LIVE'
+          AND ${meetings.scheduledAt} > statement_timestamp()
           AND ${meetings.admissionCount} <= expired_counts.count
           AND ${meetings.hasIssuedAdmission} = false
         THEN 'SCHEDULED'
@@ -213,6 +317,7 @@ export async function recoverExpiredMeetingAdmissions(): Promise<void> {
       END,
       started_at = CASE
         WHEN ${meetings.status} = 'LIVE'
+          AND ${meetings.scheduledAt} > statement_timestamp()
           AND ${meetings.admissionCount} <= expired_counts.count
           AND ${meetings.hasIssuedAdmission} = false
         THEN NULL
@@ -220,6 +325,7 @@ export async function recoverExpiredMeetingAdmissions(): Promise<void> {
       END,
       updated_at = CASE
         WHEN ${meetings.status} = 'LIVE'
+          AND ${meetings.scheduledAt} > statement_timestamp()
           AND ${meetings.admissionCount} <= expired_counts.count
           AND ${meetings.hasIssuedAdmission} = false
         THEN clock_timestamp()

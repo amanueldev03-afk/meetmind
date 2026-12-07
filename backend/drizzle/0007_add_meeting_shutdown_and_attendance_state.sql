@@ -4,7 +4,7 @@ ADD COLUMN "shutdown_at" timestamp with time zone;
 
 UPDATE "meetings"
 SET "has_issued_admission" = true
-WHERE "status" IN ('LIVE', 'ENDING', 'ENDED');
+WHERE "status"::text IN ('LIVE', 'ENDING', 'ENDED');
 
 ALTER TABLE "attendance_logs"
 ADD COLUMN "left_at_inferred" boolean DEFAULT false NOT NULL;

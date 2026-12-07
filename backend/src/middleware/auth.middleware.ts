@@ -45,6 +45,11 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
     return;
   }
 
+  if (typeof decoded !== 'string' && decoded.purpose === 'telegram_group_join') {
+    res.status(401).json({ error: 'Invalid or expired token.' });
+    return;
+  }
+
   const payload = jwtPayloadSchema.safeParse(decoded);
   if (!payload.success) {
     res.status(401).json({ error: 'Invalid or expired token.' });

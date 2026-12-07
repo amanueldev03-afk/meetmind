@@ -44,6 +44,7 @@ export function requireGroupRole(allowedRoles: readonly GroupRole[]): RequestHan
         role: groupMemberships.role,
         joinedAt: groupMemberships.joinedAt,
         lastVerifiedAt: groupMemberships.lastVerifiedAt,
+        membershipVersion: groupMemberships.membershipVersion,
         isSuspended: telegramGroups.isSuspended,
       })
       .from(groupMemberships)
@@ -123,6 +124,7 @@ export function requireMeetingRole(allowedRoles: readonly GroupRole[]): RequestH
         role: groupMemberships.role,
         joinedAt: groupMemberships.joinedAt,
         lastVerifiedAt: groupMemberships.lastVerifiedAt,
+        membershipVersion: groupMemberships.membershipVersion,
         isSuspended: telegramGroups.isSuspended,
       })
       .from(groupMemberships)

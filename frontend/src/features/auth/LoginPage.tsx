@@ -24,7 +24,8 @@ export function LoginPage() {
   const redirectTarget = searchParams.get('redirect');
   const botUsername = import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined;
   const widgetFlag = import.meta.env.VITE_ENABLE_TELEGRAM_WIDGET;
-  const telegramWidgetEnabled = Boolean(botUsername) && widgetFlag !== 'false';
+  const telegramWidgetEnabled = widgetFlag !== 'false';
+  const canUseTelegramWidget = telegramWidgetEnabled && Boolean(botUsername);
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
@@ -33,7 +34,7 @@ export function LoginPage() {
   }
 
   useEffect(() => {
-    if (!telegramWidgetEnabled || !botUsername || !widgetContainer.current) return;
+    if (!canUseTelegramWidget || !botUsername || !widgetContainer.current) return;
 
     window.onTelegramAuth = async (payload) => {
       setErrorMessage('');
@@ -59,7 +60,7 @@ export function LoginPage() {
       window.onTelegramAuth = undefined;
       script.remove();
     };
-  }, [botUsername, login, navigate, redirectTarget, telegramWidgetEnabled]);
+  }, [botUsername, canUseTelegramWidget, login, navigate, redirectTarget]);
 
   async function submitDevLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -103,11 +104,11 @@ export function LoginPage() {
             <CardDescription>Continue with your Telegram account.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            {telegramWidgetEnabled && botUsername && (
+            {canUseTelegramWidget && botUsername && (
               <div className="flex min-h-12 justify-center" ref={widgetContainer} />
             )}
 
-            {telegramWidgetEnabled && botUsername && isLocalhost && (
+            {canUseTelegramWidget && botUsername && isLocalhost && (
               <div className="relative flex items-center">
                 <div className="grow border-t" />
                 <span className="mx-3 text-xs text-muted-foreground">OR USE LOCAL ACCESS</span>
@@ -115,13 +116,13 @@ export function LoginPage() {
               </div>
             )}
 
-            {!isLocalhost && (!telegramWidgetEnabled || !botUsername) && (
+            {!isLocalhost && !canUseTelegramWidget && !telegramWidgetEnabled && (
               <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
                 Verified Telegram sign-in is not enabled for this domain. Please contact your administrator.
               </p>
             )}
 
-            {isLocalhost && telegramWidgetEnabled && !botUsername && (
+            {telegramWidgetEnabled && !botUsername && (
               <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
                 Telegram sign-in is enabled but not configured. Please contact your administrator.
               </p>

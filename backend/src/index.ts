@@ -7,7 +7,11 @@ import authRoutes from './modules/auth/auth.routes.js';
 import groupRoutes from './modules/groups/groups.routes.js';
 import meetingRoutes from './modules/meetings/meetings.routes.js';
 import liveKitWebhookRoutes from './modules/webhooks/webhooks.routes.js';
-import { bot } from './services/telegram.service.js';
+import {
+  bot,
+  initializeTelegramBot,
+  stopTelegramBotInitialization,
+} from './services/telegram.service.js';
 import { startReminderScheduler, stopReminderScheduler } from './workers/reminder.worker.js';
 
 const app = express();
@@ -71,6 +75,7 @@ let shuttingDown = false;
 server.once('close', () => {
   shuttingDown = true;
   stopReminderScheduler();
+  stopTelegramBotInitialization();
   void bot.stop().catch((error: unknown) => {
     console.error(
       'Failed to stop Telegram long polling:',
@@ -84,6 +89,7 @@ async function startTelegramLongPolling(): Promise<void> {
 
   while (!shuttingDown) {
     try {
+      await initializeTelegramBot();
       await bot.start({
         allowed_updates: [...telegramAllowedUpdates],
       });

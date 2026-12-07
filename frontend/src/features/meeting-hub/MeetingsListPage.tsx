@@ -57,7 +57,7 @@ function getAvailability(meeting: MeetingRecord, now: number): { label: string; 
   const scheduledAt = new Date(meeting.scheduledAt).getTime();
   const expiresAt = meeting.expiresAt ? new Date(meeting.expiresAt).getTime() : null;
 
-  if (scheduledAt > now) {
+  if (scheduledAt > now && meeting.status !== 'LIVE') {
     return {
       label: `Starts in ${formatCountdown(scheduledAt - now)}`,
       tone: 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-300',
@@ -188,19 +188,25 @@ export function MeetingsListPage() {
               {meetings.map((meeting) => {
                 const availability = getAvailability(meeting, now);
                 const hasStarted = now >= new Date(meeting.scheduledAt).getTime();
+                const joinWindowOpen =
+                  meeting.status === 'LIVE' ||
+                  now >= new Date(meeting.scheduledAt).getTime() - 3 * 60_000;
+                const meetingExpired =
+                  meeting.expiresAt !== null &&
+                  now >= new Date(meeting.expiresAt).getTime();
                 const displayedStatus: MeetingRecord['status'] =
                   meeting.status === 'ENDED' ||
                   meeting.status === 'CANCELLED' ||
                   meeting.status === 'ENDING'
                     ? meeting.status
-                    : hasStarted
+                    : meeting.status === 'LIVE' || hasStarted
                       ? 'LIVE'
                       : 'SCHEDULED';
                 const meetingUnavailable =
                   meeting.status === 'CANCELLED' ||
                   meeting.status === 'ENDED' ||
                   meeting.status === 'ENDING';
-                const canJoin = hasStarted && !meetingUnavailable;
+                const canJoin = joinWindowOpen && !meetingUnavailable && !meetingExpired;
                 return (
                   <TableRow key={meeting.id}>
                     <TableCell className="min-w-52">
@@ -255,7 +261,11 @@ export function MeetingsListPage() {
                           onClick={() => navigate(`/meetings/${meeting.id}/join`)}
                         >
                           <Video />
-                          {!hasStarted && !meetingUnavailable ? 'Starts Soon' : 'Join Meeting'}
+                          {meetingExpired
+                            ? 'Closed'
+                            : !joinWindowOpen && !meetingUnavailable
+                              ? 'Starts Soon'
+                              : 'Join Meeting'}
                         </Button>
                         {canManage && meeting.status === 'SCHEDULED' && (
                           <Button

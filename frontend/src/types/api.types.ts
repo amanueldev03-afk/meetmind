@@ -118,8 +118,37 @@ export function beginAuthSession(): number {
   return authSessionRevision;
 }
 
+function getApiBaseUrl(): string | undefined {
+  const configuredUrl = import.meta.env.VITE_API_URL?.trim();
+  if (!import.meta.env.PROD) {
+    return configuredUrl || undefined;
+  }
+  if (!configuredUrl) {
+    throw new Error('VITE_API_URL must be set to the HTTPS API origin for production builds.');
+  }
+
+  let url: URL;
+  try {
+    url = new URL(configuredUrl);
+  } catch {
+    throw new Error('VITE_API_URL must be a valid absolute HTTPS API origin.');
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('VITE_API_URL must contain only an HTTPS API origin in production.');
+  }
+
+  return url.origin;
+}
+
 export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_URL,
+  baseURL: getApiBaseUrl(),
 });
 
 apiClient.interceptors.request.use((config) => {

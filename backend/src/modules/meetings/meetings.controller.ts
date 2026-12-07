@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
+import 'dotenv/config';
 import type { Request, Response } from 'express';
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
@@ -24,9 +25,11 @@ import {
 import {
   commitMeetingAdmission,
   releaseMeetingAdmission,
+  rollbackMeetingAdmissionCommit,
   renewMeetingAdmission,
   reserveMeetingAdmission,
 } from '../../services/meeting-admissions.service.js';
+import { verifyAndUpdateGroupMembership } from '../../services/group-membership-verification.service.js';
 import { verifyTelegramGroupJoinToken } from '../../services/meeting-join-token.service.js';
 import { groupIdSchema } from '../groups/groups.schema.js';
 import { getJwtSecret } from '../auth/auth.utils.js';
@@ -258,9 +261,14 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     return;
   }
   const now = new Date();
-  if (now < meeting.scheduledAt) {
+  if (meeting.expiresAt && now >= meeting.expiresAt) {
+    res.status(410).json({ error: 'This meeting has passed its close time.' });
+    return;
+  }
+  const joinOpensAt = new Date(meeting.scheduledAt.getTime() - 3 * 60 * 1000);
+  if (now < joinOpensAt) {
     res.status(403).json({
-      error: 'Meeting has not started yet.',
+      error: 'Meeting has not started yet. Join opens 3 minutes before start time.',
     });
     return;
   }
@@ -297,7 +305,7 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
   }
 
   const [membership] = await db
-    .select({ role: groupMemberships.role })
+    .select({ id: groupMemberships.id })
     .from(groupMemberships)
     .where(
       and(
@@ -311,10 +319,22 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  let isTelegramMember = false;
-  if (user.telegramUserId) {
+  let membershipVerification: Awaited<ReturnType<typeof verifyAndUpdateGroupMembership>>;
+  const telegramUserId = user.telegramUserId;
+  if (!telegramUserId) {
+    membershipVerification = { status: 'not_member', removed: false };
+  } else {
     try {
-      isTelegramMember = await verifyGroupMembership(group.telegramChatId, user.telegramUserId);
+      membershipVerification = await verifyAndUpdateGroupMembership(
+        meeting.groupId,
+        user.id,
+        () => verifyGroupMembership(group.telegramChatId, telegramUserId),
+        {
+          actorId: user.id,
+          meetingId: meeting.id,
+          telegramUserId,
+        },
+      );
     } catch (error) {
       console.error(`Telegram membership verification failed for user ${user.id}:`, error);
       res.status(502).json({ error: 'Could not verify Telegram group membership.' });
@@ -322,37 +342,23 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     }
   }
 
-  if (!isTelegramMember) {
-    await db.execute(sql`
-      WITH deleted_membership AS (
-        DELETE FROM ${groupMemberships}
-        WHERE
-          ${groupMemberships.groupId} = ${meeting.groupId}
-          AND ${groupMemberships.userId} = ${user.id}
-        RETURNING ${groupMemberships.groupId} AS group_id
-      ),
-      audit AS (
-        INSERT INTO ${auditLogs} ("group_id", "actor_id", "action", "metadata")
-        SELECT
-          group_id,
-          ${user.id},
-          'ACCESS_DENIED_NOT_MEMBER',
-          jsonb_build_object(
-            'meetingId', ${meeting.id}::uuid,
-            'telegramUserId', ${user.telegramUserId}::text
-          )
-        FROM deleted_membership
-        RETURNING "id"
-      )
-      SELECT group_id FROM deleted_membership
-    `);
+  if (membershipVerification?.status === 'not_member') {
     res.status(403).json({ error: 'You must be a current Telegram group member to join.' });
     return;
   }
+  if (membershipVerification?.status !== 'member') {
+    const changed = membershipVerification?.status === 'changed';
+    res.status(changed ? 409 : 502).json({
+      error: changed
+        ? 'Group membership changed during verification. Please try again.'
+        : 'Could not verify Telegram group membership.',
+    });
+    return;
+  }
 
-  const livekitUrl = process.env.LIVEKIT_URL;
-  const livekitApiKey = process.env.LIVEKIT_API_KEY;
-  const livekitApiSecret = process.env.LIVEKIT_API_SECRET;
+  const livekitUrl = process.env.LIVEKIT_URL?.trim();
+  const livekitApiKey = process.env.LIVEKIT_API_KEY?.trim();
+  const livekitApiSecret = process.env.LIVEKIT_API_SECRET?.trim();
   if (!livekitUrl?.trim()) {
     console.error(`LiveKit is unavailable for meeting ${meeting.id}; LIVEKIT_URL is missing.`);
     res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
@@ -370,16 +376,6 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
     return;
   }
-
-  await db
-    .update(groupMemberships)
-    .set({ lastVerifiedAt: new Date() })
-    .where(
-      and(
-        eq(groupMemberships.groupId, meeting.groupId),
-        eq(groupMemberships.userId, user.id),
-      ),
-    );
 
   const admission = await reserveMeetingAdmission(meeting.id, user.id);
 
@@ -401,8 +397,17 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       res.status(409).json({ error: 'This meeting is ending.' });
       return;
     }
-    if (new Date() < currentMeeting.scheduledAt) {
-      res.status(403).json({ error: 'Meeting has not started yet.' });
+    if (currentMeeting.expiresAt && new Date() >= currentMeeting.expiresAt) {
+      res.status(410).json({ error: 'This meeting has passed its close time.' });
+      return;
+    }
+    if (
+      new Date() <
+      new Date(currentMeeting.scheduledAt.getTime() - 3 * 60 * 1000)
+    ) {
+      res.status(403).json({
+        error: 'Meeting has not started yet. Join opens 3 minutes before start time.',
+      });
       return;
     }
     if (!currentMeeting.livekitRoomName) {
@@ -423,6 +428,7 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
 
   let renewalTimer: ReturnType<typeof setInterval> | undefined;
   let resolveResponseFinished!: () => void;
+  let responseClosedBeforeHeaders = false;
   const stopRenewals = () => {
     if (renewalTimer !== undefined) {
       clearInterval(renewalTimer);
@@ -433,10 +439,18 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
   const responseFinished = new Promise<void>((resolve) => {
     resolveResponseFinished = resolve;
   });
+  const handleResponseClose = () => {
+    if (!res.headersSent) {
+      responseClosedBeforeHeaders = true;
+    }
+    stopRenewals();
+  };
   res.once('finish', stopRenewals);
-  res.once('close', stopRenewals);
+  res.once('close', handleResponseClose);
 
   let admissionCommitted = false;
+  let commitReceipt: { previousTokenExpiresAt: Date | null } | undefined;
+  let tokenExpiresAt: Date | undefined;
   try {
     if (res.destroyed) {
       return;
@@ -488,22 +502,61 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       isHost,
     });
 
-    const tokenExpiresAt = new Date(Date.now() + meetingAccessTokenTtlMs + 60_000);
+    tokenExpiresAt = new Date(Date.now() + meetingAccessTokenTtlMs + 60_000);
     if (res.destroyed || res.writableEnded) {
       return;
     }
 
-    if (!(await commitMeetingAdmission(admission.id, user.id, tokenExpiresAt, isHost))) {
+    commitReceipt = await commitMeetingAdmission(
+      admission.id,
+      user.id,
+      tokenExpiresAt,
+      isHost,
+    );
+    if (!commitReceipt) {
+      const [currentMeeting] = await db
+        .select({ expiresAt: meetings.expiresAt })
+        .from(meetings)
+        .where(eq(meetings.id, meeting.id))
+        .limit(1);
+      if (currentMeeting?.expiresAt && new Date() >= currentMeeting.expiresAt) {
+        res.status(410).json({ error: 'This meeting has passed its close time.' });
+        return;
+      }
       throw new Error(`Meeting admission reservation ${admission.id} expired.`);
     }
 
     admissionCommitted = true;
+    if (res.destroyed || res.writableEnded || responseClosedBeforeHeaders) {
+      return;
+    }
     res.json({ token, livekitUrl, meeting: omitAdmissionCount(activeMeeting) });
     await responseFinished;
   } finally {
     stopRenewals();
     res.off('finish', stopRenewals);
-    res.off('close', stopRenewals);
+    res.off('close', handleResponseClose);
+    if (
+      responseClosedBeforeHeaders &&
+      admissionCommitted &&
+      commitReceipt &&
+      tokenExpiresAt
+    ) {
+      try {
+        await rollbackMeetingAdmissionCommit(
+          admission.id,
+          user.id,
+          tokenExpiresAt,
+          commitReceipt.previousTokenExpiresAt,
+        );
+        admissionCommitted = false;
+      } catch (error) {
+        console.error(
+          `Failed to roll back abandoned meeting admission ${admission.id}:`,
+          error,
+        );
+      }
+    }
     await releaseMeetingAdmission(admission.id, !admissionCommitted);
   }
 }
@@ -593,7 +646,7 @@ export async function endMeeting(req: Request, res: Response): Promise<void> {
             "groupId",
             ${req.user!.id},
             'MEETING_ENDED',
-            jsonb_build_object('meetingId', id, 'endRequestId', ${endRequestId})
+            jsonb_build_object('meetingId', id, 'endRequestId', ${endRequestId}::text)
           FROM ended_meeting
           RETURNING "id"
         )
@@ -703,7 +756,16 @@ export async function getMeetingAttendance(req: Request, res: Response): Promise
       leftAt: attendanceLogs.leftAt,
       durationSeconds: sql<number>`COALESCE(
         ${attendanceLogs.durationSeconds},
-        FLOOR(EXTRACT(EPOCH FROM (NOW() - ${attendanceLogs.joinedAt})))::int
+        GREATEST(
+          0,
+          FLOOR(
+            EXTRACT(
+              EPOCH FROM (
+                COALESCE(${attendanceLogs.leftAt}, NOW()) - ${attendanceLogs.joinedAt}
+              )
+            )
+          )::int
+        )
       )`,
     })
     .from(attendanceLogs)

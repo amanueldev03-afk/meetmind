@@ -147,6 +147,28 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
             AND ${user !== undefined}
           RETURNING "left_at"
         ),
+        resolved_departure AS (
+          SELECT
+            attendance_candidate.id,
+            CASE
+              WHEN departure."left_at" >= ${eventTime} THEN
+                CASE
+                  WHEN attendance_candidate.status IN ('ENDING', 'ENDED')
+                    AND attendance_candidate.shutdown_at IS NOT NULL
+                    THEN LEAST(departure."left_at", attendance_candidate.shutdown_at)
+                  ELSE departure."left_at"
+                END
+              WHEN attendance_candidate.status IN ('ENDING', 'ENDED')
+                THEN attendance_candidate.shutdown_at
+              ELSE NULL
+            END AS "left_at",
+            (
+              departure."left_at" IS NULL
+              OR departure."left_at" < ${eventTime}
+            ) AND attendance_candidate.status IN ('ENDING', 'ENDED') AS "left_at_inferred"
+          FROM attendance_candidate
+          LEFT JOIN consumed_departure AS departure ON true
+        ),
         recorded AS (
           INSERT INTO ${attendanceLogs} (
             "meeting_id",
@@ -159,33 +181,21 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
             "duration_seconds"
           )
           SELECT
-            id,
+            departure.id,
             ${user?.id ?? null},
             ${participant.sid},
             ${participant.name || null},
             ${eventTime},
+            departure."left_at",
+            departure."left_at_inferred",
             CASE
-              WHEN departure."left_at" >= ${eventTime} THEN departure."left_at"
-              WHEN status IN ('ENDING', 'ENDED') THEN shutdown_at
-              ELSE NULL
-            END,
-            (
-              departure."left_at" IS NULL
-              OR departure."left_at" < ${eventTime}
-            ) AND status IN ('ENDING', 'ENDED'),
-            CASE
-              WHEN departure."left_at" >= ${eventTime} THEN GREATEST(
+              WHEN departure."left_at" IS NULL THEN NULL
+              ELSE GREATEST(
                 0,
                 FLOOR(EXTRACT(EPOCH FROM (departure."left_at" - ${eventTime})))::int
               )
-              WHEN status IN ('ENDING', 'ENDED') THEN GREATEST(
-                0,
-                FLOOR(EXTRACT(EPOCH FROM (shutdown_at - ${eventTime})))::int
-              )
-              ELSE NULL
             END
-          FROM attendance_candidate
-          LEFT JOIN consumed_departure AS departure ON true
+          FROM resolved_departure AS departure
           WHERE ${user !== undefined}
           ON CONFLICT ("meeting_id", "participant_sid")
             WHERE "participant_sid" IS NOT NULL
@@ -274,7 +284,15 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
       `),
       db.execute(sql`
         WITH locked_meeting AS MATERIALIZED (
-          SELECT id, status
+          SELECT
+            id,
+            status,
+            shutdown_at,
+            CASE
+              WHEN status IN ('ENDING', 'ENDED') AND shutdown_at IS NOT NULL
+                THEN LEAST(${eventTime}, shutdown_at)
+              ELSE ${eventTime}
+            END AS departure_at
           FROM ${meetings}
           WHERE id = ${meeting.id}
           FOR UPDATE
@@ -282,11 +300,13 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
         closed_attendance AS (
           UPDATE ${attendanceLogs} AS attendance
           SET
-            "left_at" = ${eventTime},
+            "left_at" = locked_meeting.departure_at,
             "left_at_inferred" = false,
             "duration_seconds" = GREATEST(
               0,
-              FLOOR(EXTRACT(EPOCH FROM (${eventTime} - attendance."joined_at")))::int
+              FLOOR(EXTRACT(EPOCH FROM (
+                locked_meeting.departure_at - attendance."joined_at"
+              )))::int
             )
           FROM locked_meeting
           WHERE attendance."meeting_id" = locked_meeting.id
@@ -301,7 +321,7 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
           INSERT INTO ${attendancePendingDepartures} (
             "meeting_id", "participant_sid", "left_at"
           )
-          SELECT locked_meeting.id, ${participant.sid}, ${eventTime}
+          SELECT locked_meeting.id, ${participant.sid}, locked_meeting.departure_at
           FROM locked_meeting
           WHERE locked_meeting.status <> 'CANCELLED'
             AND NOT EXISTS (
