@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { auditLogs } from '../../db/schema/audit.schema.js';
 import { groupMemberships, telegramGroups, users } from '../../db/schema/users.schema.js';
@@ -108,7 +108,10 @@ export async function updateMemberRole(req: Request, res: Response): Promise<voi
 
   const [membership] = await db
     .update(groupMemberships)
-    .set({ role: parsedBody.data.role })
+    .set({
+      role: parsedBody.data.role,
+      membershipVersion: sql`${groupMemberships.membershipVersion} + 1`,
+    })
     .where(
       and(
         eq(groupMemberships.groupId, parsedParams.data.groupId),

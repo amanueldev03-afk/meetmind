@@ -18,7 +18,12 @@ export const telegramLoginSchema = z
   .passthrough();
 
 export const devLoginSchema = z.object({
-  telegramId: telegramIdSchema,
+  identifier: z.string().min(1).optional(),
+  telegramId: telegramIdSchema.optional(),
+}).refine((value) => value.identifier !== undefined || value.telegramId !== undefined);
+
+export const exchangeMeetingCodeSchema = z.object({
+  code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 
 export const jwtPayloadSchema = z.object({

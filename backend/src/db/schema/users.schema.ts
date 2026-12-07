@@ -4,6 +4,7 @@ import {
   integer,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -62,12 +63,33 @@ export const groupMemberships = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     role: groupRoleEnum('role').notNull().default('MEMBER'),
+    membershipVersion: integer('membership_version').notNull().default(0),
     joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
     lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex('group_memberships_group_user_uidx').on(table.groupId, table.userId),
     index('group_memberships_user_idx').on(table.userId),
+  ],
+);
+
+export const groupMembershipVerificationStates = pgTable(
+  'group_membership_verification_states',
+  {
+    groupId: uuid('group_id')
+      .notNull()
+      .references(() => telegramGroups.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'group_membership_verification_states_pk',
+      columns: [table.groupId, table.userId],
+    }),
   ],
 );
 
