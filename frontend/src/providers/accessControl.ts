@@ -37,6 +37,10 @@ export const accessControlProvider: AccessControlProvider = {
       return { can: role === 'OWNER', reason: 'Only group owners can change group settings.' };
     }
 
+    if (resource === 'auditLogs') {
+      return { can: role === 'OWNER', reason: 'Only group owners can view audit logs.' };
+    }
+
     if ((resource === 'groupMembers' || resource === 'members') && (action === 'update' || action === 'edit')) {
       return { can: role === 'OWNER', reason: 'Only group owners can change member roles.' };
     }

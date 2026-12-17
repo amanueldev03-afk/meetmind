@@ -7,6 +7,7 @@ import {
   ClipboardList,
   LayoutDashboard,
   LogOut,
+  ScrollText,
   Settings2,
   Shield,
   X,
@@ -84,6 +85,11 @@ export function Sidebar({
       label: 'Group Settings',
       path: '/group-settings',
       icon: Settings2,
+    });
+    adminItems.push({
+      label: 'Audit Logs',
+      path: '/audit-logs',
+      icon: ScrollText,
     });
   }
   if (user?.isSystemAdmin) {
