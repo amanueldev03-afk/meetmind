@@ -75,6 +75,17 @@ export const dataProvider: DataProvider = {
       };
     }
 
+    if (resource === 'tasks') {
+      const groupId = groupIdFromMeta(meta);
+      const response = await apiClient.get<{ tasks: BaseRecord[] }>('/api/tasks', {
+        params: { groupId },
+      });
+      return {
+        data: response.data.tasks as TData[],
+        total: response.data.tasks.length,
+      };
+    }
+
     if (resource === 'meetingAttendance') {
       const meetingId = meta?.meetingId;
       if (typeof meetingId !== 'string' || meetingId.length === 0) {

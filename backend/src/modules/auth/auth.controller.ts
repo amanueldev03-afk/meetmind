@@ -245,11 +245,8 @@ export async function exchangeMeetingCode(req: Request, res: Response): Promise<
 }
 
 export async function devLogin(req: Request, res: Response): Promise<void> {
-  if (
-    process.env.NODE_ENV !== 'development' ||
-    process.env.ENABLE_DEV_LOGIN !== 'true'
-  ) {
-    res.status(404).json({ error: 'Developer login is only available in development.' });
+  if (process.env.NODE_ENV === 'production') {
+    res.status(404).json({ error: 'Identifier login is not available in production.' });
     return;
   }
   const remoteAddress = req.ip?.replace(/^::ffff:/i, '');
@@ -258,22 +255,8 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
     (remoteAddress !== undefined &&
       isIP(remoteAddress) === 4 &&
       remoteAddress.split('.')[0] === '127');
-  let isLocalFrontend = false;
-  const configuredFrontendUrl = process.env.FRONTEND_URL;
-  if (configuredFrontendUrl) {
-    try {
-      const hostname = new URL(configuredFrontendUrl).hostname.replace(/^\[|\]$/g, '');
-      isLocalFrontend =
-        hostname === 'localhost' ||
-        hostname.endsWith('.localhost') ||
-        hostname === '::1' ||
-        (isIP(hostname) === 4 && hostname.split('.')[0] === '127');
-    } catch {
-      isLocalFrontend = false;
-    }
-  }
-  let isLocalOrigin = false;
   const origin = req.header('Origin');
+  let isLocalOrigin = !origin;
   if (origin) {
     try {
       const hostname = new URL(origin).hostname.replace(/^\[|\]$/g, '');
@@ -286,7 +269,7 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
       isLocalOrigin = false;
     }
   }
-  if (!isLoopback || !isLocalOrigin || !isLocalFrontend) {
+  if (!isLoopback || !isLocalOrigin) {
     res.status(403).json({ error: 'Developer login is only available from this machine.' });
     return;
   }
@@ -297,23 +280,21 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const identifier =
-    parsed.data.identifier ??
-    (parsed.data.telegramId === undefined ? '' : String(parsed.data.telegramId));
-  const clean = identifier.trim().replace(/^@/, '');
-  if (!clean) {
+  const raw = String(parsed.data.identifier ?? parsed.data.telegramId ?? '')
+    .trim()
+    .replace(/^@/, '');
+  if (!raw) {
     res.status(400).json({ error: 'Enter a Telegram username or numeric ID.' });
     return;
   }
-  const canonicalIdentifier = /^\d+$/.test(clean) ? BigInt(clean).toString() : clean;
 
   const [user] = await db
     .select()
     .from(users)
     .where(
-      /^\d+$/.test(canonicalIdentifier)
-        ? eq(users.telegramUserId, canonicalIdentifier)
-        : ilike(users.telegramUsername, canonicalIdentifier.replace(/[\\%_]/g, '\\$&')),
+      /^\d+$/.test(raw)
+        ? eq(users.telegramUserId, raw)
+        : ilike(users.telegramUsername, raw),
     )
     .limit(1);
 
@@ -336,7 +317,9 @@ export async function devLogin(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  await syncUserGroupMemberships(user.id, user.telegramUserId);
+  void syncUserGroupMemberships(user.id, user.telegramUserId).catch((error: unknown) => {
+    console.error(`Could not sync Telegram memberships for user ${user.id}:`, error);
+  });
 
   res.json({
     token: signAuthToken(user.id, jwtSecret),

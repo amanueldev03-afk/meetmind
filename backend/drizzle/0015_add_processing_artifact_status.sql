@@ -1,0 +1,1 @@
+ALTER TYPE "meeting_artifact_status" ADD VALUE IF NOT EXISTS 'PROCESSING';

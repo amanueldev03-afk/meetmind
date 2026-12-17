@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import 'dotenv/config';
 import type { Request, Response } from 'express';
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
@@ -21,6 +20,8 @@ import {
   deleteLiveKitRoom,
   meetingAccessTokenTtlMs,
   revokeMeetingAccessTokens,
+  startRoomCompositeEgress,
+  stopLiveKitEgress,
 } from '../../services/livekit.service.js';
 import {
   commitMeetingAdmission,
@@ -60,15 +61,42 @@ const meetingResponseColumns = {
 };
 
 function omitAdmissionCount<
-  T extends { admissionCount: number; hasIssuedAdmission: boolean; shutdownAt: Date | null },
+  T extends {
+    admissionCount: number;
+    hasIssuedAdmission: boolean;
+    shutdownAt: Date | null;
+    egressId?: string | null;
+  },
 >(meeting: T) {
   const {
     admissionCount: _admissionCount,
     hasIssuedAdmission: _hasIssuedAdmission,
     shutdownAt: _shutdownAt,
+    egressId: _egressId,
     ...responseMeeting
   } = meeting;
   return responseMeeting;
+}
+
+const activeEgressStarts = new Set<string>();
+
+function isTransientTelegramNetworkError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
+    if (typeof current === 'string') {
+      return /ETIMEDOUT|fetch failed/i.test(current);
+    }
+    if (typeof current !== 'object') {
+      return false;
+    }
+
+    const details = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (/ETIMEDOUT|fetch failed/i.test(`${details.code ?? ''} ${details.message ?? ''}`)) {
+      return true;
+    }
+    current = details.cause;
+  }
+  return false;
 }
 
 export async function createMeeting(req: Request, res: Response): Promise<void> {
@@ -265,10 +293,9 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     res.status(410).json({ error: 'This meeting has passed its close time.' });
     return;
   }
-  const joinOpensAt = new Date(meeting.scheduledAt.getTime() - 3 * 60 * 1000);
-  if (now < joinOpensAt) {
+  if (now < meeting.scheduledAt) {
     res.status(403).json({
-      error: 'Meeting has not started yet. Join opens 3 minutes before start time.',
+      error: 'Meeting has not started yet.',
     });
     return;
   }
@@ -324,11 +351,21 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
   if (!telegramUserId) {
     membershipVerification = { status: 'not_member', removed: false };
   } else {
+    let telegramVerificationFailed = false;
+    let telegramVerificationError: unknown;
     try {
       membershipVerification = await verifyAndUpdateGroupMembership(
         meeting.groupId,
         user.id,
-        () => verifyGroupMembership(group.telegramChatId, telegramUserId),
+        async () => {
+          try {
+            return await verifyGroupMembership(group.telegramChatId, telegramUserId);
+          } catch (error) {
+            telegramVerificationFailed = true;
+            telegramVerificationError = error;
+            throw error;
+          }
+        },
         {
           actorId: user.id,
           meetingId: meeting.id,
@@ -336,9 +373,52 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
         },
       );
     } catch (error) {
-      console.error(`Telegram membership verification failed for user ${user.id}:`, error);
-      res.status(502).json({ error: 'Could not verify Telegram group membership.' });
-      return;
+      if (
+        telegramVerificationFailed &&
+        isTransientTelegramNetworkError(telegramVerificationError)
+      ) {
+        let recentMembership: { lastVerifiedAt: Date } | undefined;
+        try {
+          [recentMembership] = await db
+            .select({ lastVerifiedAt: groupMemberships.lastVerifiedAt })
+            .from(groupMemberships)
+            .where(
+              and(
+                eq(groupMemberships.groupId, meeting.groupId),
+                eq(groupMemberships.userId, user.id),
+              ),
+            )
+            .limit(1);
+        } catch (membershipError) {
+          console.error(
+            `Could not load cached Telegram membership for user ${user.id}:`,
+            membershipError,
+          );
+          res.status(503).json({ error: 'Could not verify Telegram group membership.' });
+          return;
+        }
+
+        const verificationAgeMs = recentMembership
+          ? Date.now() - recentMembership.lastVerifiedAt.getTime()
+          : Number.POSITIVE_INFINITY;
+        if (verificationAgeMs >= 0 && verificationAgeMs <= 24 * 60 * 60_000) {
+          console.warn(
+            `Telegram membership verification timed out for user ${user.id}; using membership verified within the last 24 hours.`,
+          );
+          membershipVerification = { status: 'member' };
+        } else {
+          console.error(
+            `Telegram membership verification failed for user ${user.id}:`,
+            telegramVerificationError,
+          );
+          res.status(503).json({ error: 'Could not verify Telegram group membership.' });
+          return;
+        }
+      } else {
+        console.error(`Telegram membership verification failed for user ${user.id}:`, error);
+        res.status(502).json({ error: 'Could not verify Telegram group membership.' });
+        return;
+      }
     }
   }
 
@@ -359,16 +439,16 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
   const livekitUrl = process.env.LIVEKIT_URL?.trim();
   const livekitApiKey = process.env.LIVEKIT_API_KEY?.trim();
   const livekitApiSecret = process.env.LIVEKIT_API_SECRET?.trim();
-  if (!livekitUrl?.trim()) {
-    console.error(`LiveKit is unavailable for meeting ${meeting.id}; LIVEKIT_URL is missing.`);
-    res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
-    return;
-  }
-  if (!livekitApiKey?.trim() || !livekitApiSecret?.trim()) {
+  const missingLiveKitVariables = [
+    !livekitUrl && 'LIVEKIT_URL',
+    !livekitApiKey && 'LIVEKIT_API_KEY',
+    !livekitApiSecret && 'LIVEKIT_API_SECRET',
+  ].filter((variable): variable is string => Boolean(variable));
+  if (missingLiveKitVariables.length > 0) {
     console.error(
-      `LiveKit is unavailable for meeting ${meeting.id}; API credentials are missing.`,
+      `LiveKit configuration is missing ${missingLiveKitVariables.join(', ')} for meeting ${meeting.id}.`,
     );
-    res.status(503).json({ error: 'LiveKit is not configured for this meeting.' });
+    res.status(503).json({ error: 'LiveKit credentials missing in backend/.env' });
     return;
   }
   if (!meeting.livekitRoomName) {
@@ -401,12 +481,9 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
       res.status(410).json({ error: 'This meeting has passed its close time.' });
       return;
     }
-    if (
-      new Date() <
-      new Date(currentMeeting.scheduledAt.getTime() - 3 * 60 * 1000)
-    ) {
+    if (new Date() < currentMeeting.scheduledAt) {
       res.status(403).json({
-        error: 'Meeting has not started yet. Join opens 3 minutes before start time.',
+        error: 'Meeting has not started yet.',
       });
       return;
     }
@@ -527,6 +604,35 @@ export async function joinMeeting(req: Request, res: Response): Promise<void> {
     }
 
     admissionCommitted = true;
+    if (
+      activeMeeting.recordAudio &&
+      !meeting.egressId &&
+      !activeEgressStarts.has(activeMeeting.id)
+    ) {
+      activeEgressStarts.add(activeMeeting.id);
+      void startRoomCompositeEgress(roomName, activeMeeting.id)
+        .then(async (egressId) => {
+          if (!egressId) {
+            return;
+          }
+          await db.execute(sql`
+            UPDATE ${meetings}
+            SET egress_id = ${egressId}, updated_at = clock_timestamp()
+            WHERE ${meetings.id} = ${activeMeeting.id}
+              AND ${meetings.egressId} IS NULL
+          `);
+        })
+        .catch((error: unknown) => {
+          console.error(
+            `Failed to start LiveKit room composite egress for meeting ${activeMeeting.id}:`,
+            error,
+          );
+        })
+        .finally(() => {
+          activeEgressStarts.delete(activeMeeting.id);
+        });
+    }
+
     if (res.destroyed || res.writableEnded || responseClosedBeforeHeaders) {
       return;
     }
@@ -720,6 +826,16 @@ export async function endMeeting(req: Request, res: Response): Promise<void> {
   }
 
   let roomCleanupError: unknown;
+  if (endedMeeting.egressId) {
+    try {
+      await stopLiveKitEgress(endedMeeting.egressId);
+    } catch (error) {
+      console.error(
+        `Failed to stop LiveKit egress ${endedMeeting.egressId} for meeting ${endedMeeting.id}:`,
+        error,
+      );
+    }
+  }
   try {
     await revokeAndDeleteMeetingRoom(
       endedMeeting.id,

@@ -49,6 +49,7 @@ export const meetings = pgTable(
     seriesId: uuid('series_id'),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     livekitRoomName: text('livekit_room_name'),
+    egressId: text('egress_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

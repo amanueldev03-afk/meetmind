@@ -17,15 +17,15 @@ export function RoleBadge({ className = '' }: { className?: string }) {
   const label = isSystemAdmin ? 'SYSTEM ADMIN' : selectedGroup?.role ?? 'MEMBER';
   const style =
     label === 'OWNER'
-      ? 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950 dark:text-violet-300'
+      ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/70 dark:bg-indigo-950/60 dark:text-indigo-300'
       : label === 'MANAGER'
-        ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-300'
+        ? 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/60 dark:text-sky-300'
         : label === 'SYSTEM ADMIN'
-          ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300'
-          : 'border-border bg-muted text-muted-foreground';
+          ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300'
+          : 'border-slate-200/80 bg-slate-100/70 text-slate-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400';
 
   return (
-    <Badge variant="outline" className={`${style} ${className}`}>
+    <Badge variant="outline" className={`font-medium tracking-wide ${style} ${className}`}>
       {label}
     </Badge>
   );

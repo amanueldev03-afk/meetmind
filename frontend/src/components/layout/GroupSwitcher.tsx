@@ -1,5 +1,6 @@
-import { ChevronsUpDown } from 'lucide-react';
+import { ChevronsUpDown, MessagesSquare } from 'lucide-react';
 import { Button } from '../ui/button';
+import { Skeleton } from '../ui/skeleton';
 import { useGroupContext } from './GroupContext';
 import {
   Select,
@@ -13,13 +14,13 @@ export function GroupSwitcher() {
   const { groups, selectedGroupId, setSelectedGroupId, loading, error, refreshGroups } = useGroupContext();
 
   if (loading) {
-    return <div className="h-9 w-full animate-pulse rounded-lg bg-muted" />;
+    return <Skeleton className="h-10 w-full rounded-lg" />;
   }
 
   if (error) {
     return (
-      <div className="space-y-2 rounded-lg border border-destructive/30 p-3">
-        <p role="alert" className="text-sm text-destructive">{error}</p>
+      <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+        <p role="alert" className="text-xs text-destructive">{error}</p>
         <Button
           type="button"
           size="sm"
@@ -34,8 +35,8 @@ export function GroupSwitcher() {
 
   if (groups.length === 0) {
     return (
-      <div className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
-        No linked groups
+      <div className="rounded-lg border border-dashed border-slate-200/80 px-3 py-2.5 text-xs text-muted-foreground dark:border-zinc-800">
+        No linked Telegram groups
       </div>
     );
   }
@@ -48,9 +49,17 @@ export function GroupSwitcher() {
         if (value) setSelectedGroupId(value);
       }}
     >
-      <SelectTrigger aria-label="Select workspace group" className="w-full">
-        <SelectValue placeholder="Choose a group" />
-        <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
+      <SelectTrigger
+        aria-label="Select workspace group"
+        className="h-10 w-full border-slate-200/80 bg-background/80 px-2.5 text-sm font-medium shadow-xs hover:bg-muted/40 dark:border-zinc-800"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+            <MessagesSquare className="size-3.5" />
+          </span>
+          <SelectValue placeholder="Choose a group" />
+        </span>
+        <ChevronsUpDown className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
       </SelectTrigger>
       <SelectContent>
         {groups.map((group) => (

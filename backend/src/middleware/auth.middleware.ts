@@ -56,11 +56,21 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
     return;
   }
 
-  const [user] = await db
-    .select({ id: users.id, isSystemAdmin: users.isSystemAdmin, isBanned: users.isBanned })
-    .from(users)
-    .where(eq(users.id, payload.data.sub))
-    .limit(1);
+  let user: { id: string; isSystemAdmin: boolean; isBanned: boolean } | undefined;
+  try {
+    [user] = await db
+      .select({ id: users.id, isSystemAdmin: users.isSystemAdmin, isBanned: users.isBanned })
+      .from(users)
+      .where(eq(users.id, payload.data.sub))
+      .limit(1);
+  } catch (error) {
+    console.error(
+      'Authentication user lookup failed.',
+      error instanceof Error ? error.name : 'Unknown database error',
+    );
+    res.status(503).json({ error: 'Authentication service is temporarily unavailable.' });
+    return;
+  }
 
   if (!user || user.isBanned) {
     res.status(401).json({ error: 'Invalid or expired token.' });

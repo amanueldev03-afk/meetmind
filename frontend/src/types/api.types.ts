@@ -75,7 +75,77 @@ export interface MeetingAttendanceRecord {
   participantName: string | null;
   joinedAt: string;
   leftAt: string | null;
-  durationSeconds: number;
+  durationSeconds: number | null;
+}
+
+export interface SharedFileRecord {
+  id: string;
+  meetingId: string;
+  uploadedById: string | null;
+  fileName: string;
+  fileUrl: string;
+  cloudinaryPublicId: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  createdAt: string;
+  uploaderName?: string | null;
+}
+
+export interface VisualInsightRecord {
+  timestamp: string;
+  topic: string;
+  visualDescription: string;
+}
+
+export interface ParticipantContributionRecord {
+  userName: string;
+  spokenSummary: string;
+  visualOrDemoActions: string;
+  assignedTasksCount: number;
+}
+
+export interface MeetingArtifactRecord {
+  id: string;
+  meetingId: string;
+  status: 'PENDING' | 'PROCESSING' | 'TRANSCRIBING' | 'SUMMARIZING' | 'COMPLETED' | 'FAILED';
+  audioCloudinaryUrl: string | null;
+  transcriptJson: {
+    text?: string;
+    speakerSegments?: Array<{
+      start: number;
+      end: number;
+      text: string;
+      speakerId: string | null;
+    }>;
+  } | null;
+  summaryMd: string | null;
+  decisionsJson: {
+    decisions?: Array<{ title: string; rationale: string }>;
+    visualInsights?: VisualInsightRecord[];
+    participantContributions?: ParticipantContributionRecord[];
+    carriedOverUpdates?: Array<{ title: string; statusNote: string }>;
+    keyDecisions?: string[];
+    carryOverStatus?: Array<{ title: string; status: 'NEW' | 'CARRIED_OPEN' | 'CLOSED' }>;
+  } | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActionItemRecord {
+  id: string;
+  meetingId: string;
+  artifactId?: string | null;
+  assigneeId: string | null;
+  assigneeName?: string | null;
+  title: string;
+  description: string | null;
+  status: 'OPEN' | 'IN_PROGRESS' | 'DONE' | 'UNRESOLVED';
+  dueAt: string | null;
+  meetingTitle?: string;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AuthIdentity {
@@ -148,7 +218,7 @@ function getApiBaseUrl(): string | undefined {
 }
 
 export const apiClient = axios.create({
-  baseURL: getApiBaseUrl(),
+  baseURL: getApiBaseUrl() ?? '',
 });
 
 apiClient.interceptors.request.use((config) => {

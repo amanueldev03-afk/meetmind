@@ -12,8 +12,8 @@ const router = Router();
 router.post('/telegram', telegramLogin);
 router.post('/exchange-meeting-code', exchangeMeetingCode);
 if (
-  process.env.NODE_ENV === 'development' &&
-  process.env.ENABLE_DEV_LOGIN === 'true'
+  process.env.NODE_ENV !== 'production' ||
+  process.env.ENABLE_IDENTIFIER_LOGIN === 'true'
 ) {
   router.post('/dev-login', devLogin);
 }

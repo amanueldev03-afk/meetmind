@@ -8,10 +8,17 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Authenticated, CanAccess, Refine, useGetIdentity } from '@refinedev/core';
+import {
+  Authenticated,
+  CanAccess,
+  Refine,
+  useGetIdentity,
+  useList,
+} from '@refinedev/core';
 import routerBindings from '@refinedev/react-router-v6';
 import {
   BrowserRouter,
+  Link,
   Navigate,
   Outlet,
   Route,
@@ -19,15 +26,25 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router-dom';
-import { CalendarDays, CheckCheck, MessagesSquare, UsersRound } from 'lucide-react';
+import {
+  ArrowUpRight,
+  CalendarDays,
+  CheckCheck,
+  MessagesSquare,
+  Sparkles,
+  UsersRound,
+} from 'lucide-react';
 import { Navbar } from './components/layout/Navbar';
 import { GroupProvider, useGroupContext } from './components/layout/GroupContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { Button } from './components/ui/button';
 import { Toaster } from './components/ui/sonner';
+import { TooltipProvider } from './components/ui/tooltip';
 import { LoginPage } from './features/auth/LoginPage';
 import { GroupSettingsPage } from './features/group-settings/GroupSettingsPage';
 import { MeetingsListPage } from './features/meeting-hub/MeetingsListPage';
+import { MeetingSummaryPage } from './features/ai-workspace/MeetingSummaryPage';
+import { TasksBoardPage } from './features/my-tasks/TasksBoardPage';
 import { accessControlProvider } from './providers/accessControl';
 import { authProvider } from './providers/authProvider';
 import { dataProvider } from './providers/dataProvider';
@@ -37,8 +54,10 @@ import {
   apiClient,
   clearAuthStorage,
   saveIdentity,
+  type ActionItemRecord,
   type AuthResponse,
   type AuthIdentity,
+  type MeetingRecord,
 } from './types/api.types';
 
 const LiveMeetingPage = lazy(() =>
@@ -48,12 +67,20 @@ const LiveMeetingPage = lazy(() =>
 );
 
 function WorkspaceLayout() {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   return (
-    <div className="min-h-screen md:flex">
-      <Sidebar />
+    <div className="min-h-screen bg-background md:flex">
+      <Sidebar
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
-        <Navbar />
-        <main className="flex-1 bg-muted/20 p-5 md:p-8">
+        <Navbar onOpenMobileNav={() => setMobileNavOpen(true)} />
+        <main className="flex-1 px-4 py-6 md:px-8 md:py-8">
           <div className="mx-auto w-full max-w-6xl">
             <Outlet />
           </div>
@@ -65,44 +92,129 @@ function WorkspaceLayout() {
 
 function DashboardPage() {
   const { data } = useGetIdentity<AuthIdentity>();
-  const { selectedGroup, groups } = useGroupContext();
+  const { selectedGroup, selectedGroupId, groups } = useGroupContext();
+  const { data: meetingsData } = useList<MeetingRecord>({
+    resource: 'meetings',
+    meta: selectedGroupId ? { groupId: selectedGroupId } : undefined,
+    queryOptions: { enabled: Boolean(selectedGroupId) },
+    successNotification: false,
+    errorNotification: false,
+  });
+  const { data: tasksData } = useList<ActionItemRecord>({
+    resource: 'tasks',
+    meta: selectedGroupId ? { groupId: selectedGroupId } : undefined,
+    queryOptions: { enabled: Boolean(selectedGroupId) },
+    successNotification: false,
+    errorNotification: false,
+  });
+
+  const meetings = meetingsData?.data ?? [];
+  const tasks = tasksData?.data ?? [];
+  const upcomingOrLiveCount = meetings.filter(
+    (meeting) => meeting.status === 'SCHEDULED' || meeting.status === 'LIVE',
+  ).length;
+  const completedReportsCount = meetings.filter(
+    (meeting) => meeting.status === 'ENDED',
+  ).length;
+  const openTasksCount = tasks.filter((task) => task.status !== 'DONE').length;
 
   return (
     <div className="space-y-8">
-      <div>
-        <p className="text-sm text-muted-foreground">Your workspace at a glance</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-          Good to see you, {data?.user.displayName.split(' ')[0] ?? 'there'}.
-        </h1>
-        <p className="mt-2 text-muted-foreground">
-          {selectedGroup
-            ? `You’re viewing ${selectedGroup.title}.`
-            : 'Select a linked group to explore your workspace.'}
-        </p>
-      </div>
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            Workspace overview
+          </p>
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+            Welcome back, {data?.user.displayName.split(' ')[0] ?? 'there'}
+          </h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            {selectedGroup
+              ? `Viewing ${selectedGroup.title} — meetings, multimodal AI reports, and follow-ups.`
+              : 'Select a linked Telegram group from the sidebar to explore your workspace.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/meetings"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-card px-3.5 text-sm font-medium shadow-xs transition-colors hover:bg-muted/60 dark:border-zinc-800"
+          >
+            Open Meetings Hub
+            <ArrowUpRight className="size-4 text-muted-foreground" />
+          </Link>
+        </div>
+      </header>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          { label: 'Meetings', value: 'Stay in sync', icon: CalendarDays },
-          { label: 'Action items', value: 'Keep momentum', icon: CheckCheck },
-          { label: 'Group members', value: selectedGroup ? 'View your team' : 'Choose a group', icon: UsersRound },
-          { label: 'Workspaces', value: String(groups.length), icon: MessagesSquare },
-        ].map(({ label, value, icon: Icon }) => (
-          <div key={label} className="rounded-xl border bg-card p-5 shadow-sm">
+          {
+            label: 'Upcoming & Live',
+            value: String(upcomingOrLiveCount),
+            hint: 'Scheduled or active rooms',
+            icon: CalendarDays,
+            to: '/meetings',
+          },
+          {
+            label: 'Completed Meetings',
+            value: String(completedReportsCount),
+            hint: 'Ready for AI intelligence',
+            icon: Sparkles,
+            to: '/meetings',
+          },
+          {
+            label: 'Open Action Items',
+            value: String(openTasksCount),
+            hint: 'Pending team follow-ups',
+            icon: CheckCheck,
+            to: '/tasks',
+          },
+          {
+            label: 'Linked Workspaces',
+            value: String(groups.length),
+            hint: selectedGroup ? `Active: ${selectedGroup.role}` : 'No active group',
+            icon: MessagesSquare,
+            to: selectedGroup?.role === 'OWNER' ? '/group-settings' : '/meetings',
+          },
+        ].map(({ label, value, hint, icon: Icon, to }) => (
+          <Link
+            key={label}
+            to={to}
+            className="group rounded-xl border border-slate-200/80 bg-card p-5 shadow-xs transition-all hover:border-indigo-300/80 hover:shadow-sm dark:border-zinc-800 dark:hover:border-indigo-800/70"
+          >
             <div className="flex items-center justify-between">
-              <p className="text-sm text-muted-foreground">{label}</p>
-              <Icon className="size-4 text-muted-foreground" />
+              <p className="text-xs font-medium text-muted-foreground">{label}</p>
+              <span className="flex size-8 items-center justify-center rounded-lg bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                <Icon className="size-4" />
+              </span>
             </div>
-            <p className="mt-5 text-lg font-semibold">{value}</p>
-          </div>
+            <p className="mt-4 text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
+          </Link>
         ))}
       </div>
 
-      <section className="rounded-xl border bg-card p-6">
-        <h2 className="font-semibold">Make your meetings more actionable</h2>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-          MeetMind brings your Telegram team workspace into focus, so decisions and follow-ups are easier to find.
-        </p>
+      <section className="rounded-xl border border-slate-200/80 bg-card p-6 shadow-xs dark:border-zinc-800">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+              <UsersRound className="size-3.5" />
+              Automated Multimodal Pipeline
+            </div>
+            <h2 className="text-lg font-semibold">
+              Every Telegram team meeting turned into structured decisions
+            </h2>
+            <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
+              MeetMind records your LiveKit sessions, captures screen shares and member attendance, extracts action items with Gemini, and posts summaries straight back to your group.
+            </p>
+          </div>
+          <Link
+            to="/tasks"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-700"
+          >
+            View Action Items
+            <ArrowUpRight className="size-4" />
+          </Link>
+        </div>
       </section>
     </div>
   );
@@ -164,7 +276,7 @@ function TelegramCodeBootstrap({ children }: { children: ReactNode }) {
   requestLocationKeyRef.current = requestLocationKey;
   const legacyQueryToken = new URLSearchParams(location.search).get('autoToken');
   const fragmentParams = new URLSearchParams(location.hash.slice(1));
-  const loginCode = fragmentParams.get('loginCode') ?? fragmentParams.get('autoToken');
+  const loginCode = fragmentParams.get('loginCode');
   const [installedLocationKey, setInstalledLocationKey] = useState<string | null>(null);
   const [confirmedLocationKey, setConfirmedLocationKey] = useState<string | null>(null);
   const [isExchanging, setIsExchanging] = useState(false);
@@ -220,7 +332,7 @@ function TelegramCodeBootstrap({ children }: { children: ReactNode }) {
     const currentFragment = new URLSearchParams(window.location.hash.slice(1));
     if (
       requestLocationKeyRef.current !== locationKey ||
-      (currentFragment.get('loginCode') !== code && currentFragment.get('autoToken') !== code)
+      currentFragment.get('loginCode') !== code
     ) {
       return;
     }
@@ -239,7 +351,6 @@ function TelegramCodeBootstrap({ children }: { children: ReactNode }) {
 
     const remainingFragment = currentFragment;
     remainingFragment.delete('loginCode');
-    remainingFragment.delete('autoToken');
     const fragment = remainingFragment.toString();
     navigate(
       {
@@ -347,7 +458,6 @@ function TelegramCodeBootstrap({ children }: { children: ReactNode }) {
     setPendingAuthResponse(null);
     const remainingFragment = new URLSearchParams(location.hash.slice(1));
     remainingFragment.delete('loginCode');
-    remainingFragment.delete('autoToken');
     const fragment = remainingFragment.toString();
     navigate(
       {
@@ -415,8 +525,9 @@ function TelegramCodeBootstrap({ children }: { children: ReactNode }) {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <TelegramCodeBootstrap>
+    <TooltipProvider>
+      <BrowserRouter>
+        <TelegramCodeBootstrap>
         <Refine
           routerProvider={routerBindings}
           authProvider={authProvider}
@@ -426,13 +537,27 @@ export default function App() {
             { name: 'groups', list: '/' },
             { name: 'groupMembers', list: '/group-settings' },
             { name: 'meetings', list: '/meetings' },
-            { name: 'actionItems', list: '/action-items' },
+            { name: 'actionItems', list: '/tasks' },
             { name: 'systemAdmin', list: '/admin' },
           ]}
           options={{ syncWithLocation: true, warnWhenUnsavedChanges: false }}
         >
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route
+              path="/meetings/:id/join"
+              element={
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground">
+                      Loading live meeting…
+                    </div>
+                  }
+                >
+                  <LiveMeetingPage />
+                </Suspense>
+              }
+            />
             <Route
               element={
                 <Authenticated
@@ -452,29 +577,9 @@ export default function App() {
             >
               <Route index element={<DashboardPage />} />
               <Route path="meetings" element={<MeetingsListPage />} />
-              <Route
-                path="meetings/:id/join"
-                element={
-                  <Suspense
-                    fallback={
-                      <div className="flex min-h-[50vh] items-center justify-center text-sm text-muted-foreground">
-                        Loading live meeting…
-                      </div>
-                    }
-                  >
-                    <LiveMeetingPage />
-                  </Suspense>
-                }
-              />
-              <Route
-                path="action-items"
-                element={
-                  <PlaceholderPage
-                    title="Action items"
-                    description="Keep track of follow-ups from your team meetings."
-                  />
-                }
-              />
+              <Route path="meetings/:id/summary" element={<MeetingSummaryPage />} />
+              <Route path="tasks" element={<TasksBoardPage />} />
+              <Route path="action-items" element={<Navigate to="/tasks" replace />} />
               <Route
                 path="group-settings"
                 element={<GroupSettingsAccess />}
@@ -497,5 +602,6 @@ export default function App() {
         </Refine>
       </TelegramCodeBootstrap>
     </BrowserRouter>
+  </TooltipProvider>
   );
 }

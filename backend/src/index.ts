@@ -6,6 +6,8 @@ import healthRoutes from './health/health.routes.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import groupRoutes from './modules/groups/groups.routes.js';
 import meetingRoutes from './modules/meetings/meetings.routes.js';
+import fileRoutes from './modules/files/files.routes.js';
+import intelligenceRoutes from './modules/intelligence/intelligence.routes.js';
 import liveKitWebhookRoutes from './modules/webhooks/webhooks.routes.js';
 import {
   bot,
@@ -62,7 +64,9 @@ if (isProduction && telegramWebhookSecret) {
 app.use('/health', healthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/groups', groupRoutes);
+app.use('/api', intelligenceRoutes);
 app.use('/api/meetings', meetingRoutes);
+app.use('/api/files', fileRoutes);
 
 startReminderScheduler();
 

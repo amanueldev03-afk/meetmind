@@ -1,6 +1,11 @@
 import {
   AccessToken,
+  EgressClient,
+  EncodedFileOutput,
+  EncodedFileType,
+  EncodingOptionsPreset,
   RoomServiceClient,
+  S3Upload,
   ServerError,
   WebhookReceiver,
   type WebhookEvent,
@@ -104,6 +109,81 @@ export async function deleteLiveKitRoom(roomName: string): Promise<void> {
       error.code === 'not_found' &&
       error.message === 'requested room does not exist'
     ) {
+      return;
+    }
+    throw error;
+  }
+}
+
+export async function startRoomCompositeEgress(
+  roomName: string,
+  meetingId: string,
+): Promise<string | null> {
+  const livekitUrl = process.env.LIVEKIT_URL?.trim();
+  if (!livekitUrl) {
+    return null;
+  }
+
+  const bucket =
+    process.env.LIVEKIT_EGRESS_S3_BUCKET?.trim() || process.env.AWS_S3_BUCKET?.trim();
+  const accessKey =
+    process.env.LIVEKIT_EGRESS_S3_ACCESS_KEY?.trim() || process.env.AWS_ACCESS_KEY_ID?.trim();
+  const secret =
+    process.env.LIVEKIT_EGRESS_S3_SECRET?.trim() || process.env.AWS_SECRET_ACCESS_KEY?.trim();
+
+  if (!bucket || !accessKey || !secret) {
+    console.info(
+      `LiveKit Egress S3 storage is not configured; skipping server composite egress for meeting ${meetingId} (browser recording fallback remains active).`,
+    );
+    return null;
+  }
+
+  const region =
+    process.env.LIVEKIT_EGRESS_S3_REGION?.trim() || process.env.AWS_REGION?.trim() || 'us-east-1';
+  const endpoint = process.env.LIVEKIT_EGRESS_S3_ENDPOINT?.trim() || '';
+  const { apiKey, apiSecret } = getLiveKitCredentials();
+  const egressClient = new EgressClient(livekitUrl, apiKey, apiSecret);
+
+  const fileOutput = new EncodedFileOutput({
+    fileType: EncodedFileType.MP4,
+    filepath: `meetings/${meetingId}/recording-${Date.now()}.mp4`,
+    output: {
+      case: 's3',
+      value: new S3Upload({
+        bucket,
+        accessKey,
+        secret,
+        region,
+        endpoint,
+        forcePathStyle: Boolean(endpoint),
+      }),
+    },
+  });
+
+  const egressInfo = await egressClient.startRoomCompositeEgress(
+    roomName,
+    { file: fileOutput },
+    {
+      layout: 'grid',
+      encodingOptions: EncodingOptionsPreset.H264_720P_30,
+    },
+  );
+
+  return egressInfo.egressId || null;
+}
+
+export async function stopLiveKitEgress(egressId: string): Promise<void> {
+  const livekitUrl = process.env.LIVEKIT_URL?.trim();
+  if (!livekitUrl || !egressId) {
+    return;
+  }
+
+  const { apiKey, apiSecret } = getLiveKitCredentials();
+  const egressClient = new EgressClient(livekitUrl, apiKey, apiSecret);
+  try {
+    await egressClient.stopEgress(egressId);
+  } catch (error) {
+    if (error instanceof ServerError && (error.status === 404 || error.status === 412)) {
       return;
     }
     throw error;
