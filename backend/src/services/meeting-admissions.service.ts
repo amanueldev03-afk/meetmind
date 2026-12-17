@@ -37,7 +37,7 @@ export async function reserveMeetingAdmission(
       WHERE
         ${meetings.id} = ${meetingId}
         AND ${meetings.status} IN ('SCHEDULED', 'LIVE')
-        AND ${meetings.scheduledAt} - INTERVAL '3 minutes' <= clock_timestamp()
+        AND ${meetings.scheduledAt} <= clock_timestamp()
         AND (${meetings.expiresAt} IS NULL OR ${meetings.expiresAt} > clock_timestamp())
         AND ${meetings.livekitRoomName} IS NOT NULL
         AND ${telegramGroups.isSuspended} = false

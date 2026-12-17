@@ -32,6 +32,7 @@ export default defineConfig(({ command, mode }) => {
   return {
     plugins: [react(), tailwindcss()],
     server: {
+      allowedHosts: ['.ngrok-free.app', '.ngrok-free.dev'],
       proxy: {
         '/api': {
           target: 'http://localhost:4000',

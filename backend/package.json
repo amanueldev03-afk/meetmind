@@ -5,19 +5,20 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-   "dev": "NODE_OPTIONS=--dns-result-order=ipv4first NODE_ENV=development tsx watch src/index.ts",
-   "build": "NODE_OPTIONS=--dns-result-order=ipv4first tsc",
-  "db:generate": "drizzle-kit generate",
-  "db:migrate": "drizzle-kit migrate",
-  "db:push": "drizzle-kit push",
-  "db:studio": "drizzle-kit studio"
- },
+    "dev": "NODE_OPTIONS=--dns-result-order=ipv4first NODE_ENV=development tsx watch src/index.ts",
+    "build": "NODE_OPTIONS=--dns-result-order=ipv4first tsc",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
     "@arcjet/node": "^1.15.0",
+    "@google/genai": "^3.11.1",
     "@neondatabase/serverless": "^1.2.1",
     "abort-controller": "^3.0.0",
     "cloudinary": "^2.11.0",
@@ -29,6 +30,7 @@
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "livekit-server-sdk": "^2.20.0",
+    "multer": "^2.5.0",
     "openai": "^7.57.0",
     "zod": "^4.6.7"
   },
@@ -36,9 +38,16 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
     "@types/node": "^26.6.6",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "protobufjs@7.6.6": true
   }
 }

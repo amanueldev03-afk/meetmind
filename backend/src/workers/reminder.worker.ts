@@ -3,7 +3,10 @@ import { db } from '../db/index.js';
 import { meetings } from '../db/schema/meetings.schema.js';
 import { telegramGroups } from '../db/schema/users.schema.js';
 import { recoverExpiredMeetingAdmissions } from '../services/meeting-admissions.service.js';
-import { sendMeetingReminderToGroup } from '../services/telegram.service.js';
+import {
+  sendMeetingReminderToGroup,
+  sendMeetingStartedNotificationToGroup,
+} from '../services/telegram.service.js';
 
 const startReminderWindowMs = 3 * 60_000;
 const startNotificationClaimLeaseMs = 10 * 60_000;
@@ -155,7 +158,7 @@ async function sendStartReminders(now: Date): Promise<void> {
         groupId: currentMeeting.groupId,
         meetingId: currentMeeting.id,
         message: `⏳ Reminder: "${currentMeeting.title}" starts soon!`,
-        includeJoinButton: true,
+        includeJoinButton: false,
       });
       rememberStartReminderClaim(currentMeeting.id, claimAt, true);
     } catch (error) {
@@ -333,12 +336,10 @@ async function sendMeetingStartNotifications(now: Date): Promise<void> {
     }
 
     try {
-      await sendMeetingReminderToGroup({
+      await sendMeetingStartedNotificationToGroup({
         telegramChatId: currentMeeting.telegramChatId,
-        groupId: currentMeeting.groupId,
         meetingId: currentMeeting.id,
-        message: `🚀 "${currentMeeting.title}" has started!`,
-        includeJoinButton: true,
+        title: currentMeeting.title,
       });
     } catch (error) {
       console.error(`Failed to send start notification for meeting ${currentMeeting.id}:`, error);

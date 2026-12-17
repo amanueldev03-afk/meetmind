@@ -15,6 +15,7 @@ import { users } from './users.schema.js';
 
 export const meetingArtifactStatusEnum = pgEnum('meeting_artifact_status', [
   'PENDING',
+  'PROCESSING',
   'TRANSCRIBING',
   'SUMMARIZING',
   'COMPLETED',

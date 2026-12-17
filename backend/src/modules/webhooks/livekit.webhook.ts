@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { eq, sql } from 'drizzle-orm';
+import { eq, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.js';
 import {
@@ -8,6 +8,7 @@ import {
   meetings,
 } from '../../db/schema/meetings.schema.js';
 import { users } from '../../db/schema/users.schema.js';
+import { processMeetingWithAI } from '../../services/ai.service.js';
 import {
   deleteLiveKitRoom,
   revokeMeetingAccessTokens,
@@ -34,6 +35,54 @@ export async function handleLiveKitWebhook(req: Request, res: Response): Promise
   } catch {
     console.error('LiveKit webhook verification failed.');
     res.status(401).json({ error: 'Invalid LiveKit webhook signature or payload.' });
+    return;
+  }
+
+  if (event.event === 'egress_ended') {
+    const egressId = event.egressInfo?.egressId;
+    const egressRoomName = event.egressInfo?.roomName;
+    const mediaUrl = event.egressInfo?.fileResults?.[0]?.location;
+
+    if (!mediaUrl || (!egressRoomName && !egressId)) {
+      res.status(200).json({ received: true, ignored: true });
+      return;
+    }
+
+    const matchCondition =
+      egressRoomName && egressId
+        ? or(eq(meetings.livekitRoomName, egressRoomName), eq(meetings.egressId, egressId))
+        : egressRoomName
+          ? eq(meetings.livekitRoomName, egressRoomName)
+          : eq(meetings.egressId, egressId!);
+
+    const [egressMeeting] = await db
+      .select({
+        id: meetings.id,
+        createdById: meetings.createdById,
+        recordAudio: meetings.recordAudio,
+      })
+      .from(meetings)
+      .where(matchCondition)
+      .limit(1);
+
+    if (!egressMeeting || !egressMeeting.recordAudio) {
+      res.status(200).json({ received: true, ignored: true });
+      return;
+    }
+
+    void processMeetingWithAI({
+      meetingId: egressMeeting.id,
+      actorId: egressMeeting.createdById ?? null,
+      mediaUrl,
+      mediaMimeType: 'video/mp4',
+    }).catch((error: unknown) => {
+      console.error(
+        `Background AI processing failed after egress_ended for meeting ${egressMeeting.id}:`,
+        error,
+      );
+    });
+
+    res.status(200).json({ received: true, processing: true });
     return;
   }
 

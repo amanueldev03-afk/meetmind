@@ -1,13 +1,8 @@
 import { z } from 'zod';
 
-const telegramIdSchema = z.union([
-  z.number().int().positive().safe(),
-  z.string().regex(/^\d+$/),
-]);
-
 export const telegramLoginSchema = z
   .object({
-    id: telegramIdSchema,
+    id: z.union([z.number().int().positive().safe(), z.string().regex(/^\d+$/)]),
     first_name: z.string().min(1),
     last_name: z.string().optional(),
     username: z.string().optional(),
@@ -19,7 +14,7 @@ export const telegramLoginSchema = z
 
 export const devLoginSchema = z.object({
   identifier: z.string().min(1).optional(),
-  telegramId: telegramIdSchema.optional(),
+  telegramId: z.union([z.number(), z.string()]).optional(),
 }).refine((value) => value.identifier !== undefined || value.telegramId !== undefined);
 
 export const exchangeMeetingCodeSchema = z.object({

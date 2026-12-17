@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { useCreate } from '@refinedev/core';
 import axios from 'axios';
-import { CalendarPlus } from 'lucide-react';
+import { CalendarPlus, LoaderCircle, Repeat, Video } from 'lucide-react';
 import { toast } from 'sonner';
+import { useGroupContext } from '../../components/layout/GroupContext';
 import { Button } from '../../components/ui/button';
 import {
   Dialog,
@@ -16,7 +17,6 @@ import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Switch } from '../../components/ui/switch';
 import { Textarea } from '../../components/ui/textarea';
-import { useGroupContext } from '../../components/layout/GroupContext';
 import type { MeetingRecord } from '../../types/api.types';
 
 interface ScheduleMeetingModalProps {
@@ -33,6 +33,8 @@ interface CreateMeetingValues {
   isRecurring: boolean;
   recurringWeeks?: number;
 }
+
+const durationPresets = [3, 5, 15, 30, 60] as const;
 
 function localDateTimeValue(date: Date): string {
   const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -113,8 +115,12 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
 
   return (
     <>
-      <Button type="button" onClick={() => setOpen(true)}>
-        <CalendarPlus />
+      <Button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="bg-indigo-600 text-white shadow-xs hover:bg-indigo-700"
+      >
+        <CalendarPlus className="size-4" />
         Schedule Meeting
       </Button>
       <Dialog
@@ -123,12 +129,12 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
           if (!isLoading) setOpen(nextOpen);
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="border-slate-200/80 sm:max-w-lg dark:border-zinc-800">
           <form onSubmit={handleSubmit} className="space-y-5">
             <DialogHeader>
-              <DialogTitle>Schedule a meeting</DialogTitle>
+              <DialogTitle className="text-lg font-semibold">Schedule a meeting</DialogTitle>
               <DialogDescription>
-                Plan a session for {activeGroup?.title}. Members will be notified in Telegram.
+                Plan a LiveKit session for <span className="font-medium text-foreground">{activeGroup?.title}</span>. Members will be notified in Telegram.
               </DialogDescription>
             </DialogHeader>
 
@@ -139,6 +145,7 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                   id="meeting-title"
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
+                  placeholder="Weekly Product & Engineering Sync"
                   disabled={isLoading}
                   minLength={3}
                   maxLength={150}
@@ -155,7 +162,7 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                   disabled={isLoading}
                   maxLength={2000}
                   placeholder="What should the group cover?"
-                  className="min-h-24"
+                  className="min-h-20"
                 />
               </div>
 
@@ -172,7 +179,7 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="meeting-duration">Duration</Label>
+                  <Label htmlFor="meeting-duration">Duration (minutes)</Label>
                   <Input
                     id="meeting-duration"
                     type="number"
@@ -182,27 +189,52 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                     value={durationMinutes}
                     onChange={(event) => setDurationMinutes(event.target.value)}
                     disabled={isLoading}
+                    className="tabular-nums"
                     required
                   />
-                  <div className="flex flex-wrap gap-2">
-                    {[3, 5, 15, 30, 60].map((minutes) => (
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted-foreground">Quick duration presets</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {durationPresets.map((minutes) => {
+                    const active = Number(durationMinutes) === minutes;
+                    return (
                       <Button
                         key={minutes}
                         type="button"
                         size="sm"
-                        variant="outline"
+                        variant={active ? 'default' : 'outline'}
                         disabled={isLoading}
                         onClick={() => setDurationMinutes(String(minutes))}
+                        className={`rounded-full tabular-nums ${
+                          active
+                            ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                            : 'border-slate-200/80 dark:border-zinc-800'
+                        }`}
                       >
-                        {minutes} min
+                        {minutes}m
                       </Button>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-                <Label htmlFor="meeting-record-audio">Enable AI Audio Recording</Label>
+              <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-200/80 bg-muted/25 p-3.5 dark:border-zinc-800">
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                    <Video className="size-4" />
+                  </span>
+                  <div className="space-y-0.5">
+                    <Label htmlFor="meeting-record-audio" className="cursor-pointer font-medium">
+                      AI Video + Audio Recording
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Capture room audio and screen shares for automatic Gemini reports.
+                    </p>
+                  </div>
+                </div>
                 <Switch
                   id="meeting-record-audio"
                   checked={recordAudio}
@@ -211,9 +243,21 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                 />
               </div>
 
-              <div className="space-y-3 rounded-lg border p-3">
-                <div className="flex items-center justify-between gap-4">
-                  <Label htmlFor="meeting-recurring">Recurring Weekly</Label>
+              <div className="space-y-3 rounded-xl border border-slate-200/80 bg-muted/25 p-3.5 dark:border-zinc-800">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-slate-500/10 text-slate-600 dark:text-zinc-300">
+                      <Repeat className="size-4" />
+                    </span>
+                    <div className="space-y-0.5">
+                      <Label htmlFor="meeting-recurring" className="cursor-pointer font-medium">
+                        Weekly Recurrence
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        Link series follow-ups and open tasks across weekly sessions.
+                      </p>
+                    </div>
+                  </div>
                   <Switch
                     id="meeting-recurring"
                     checked={isRecurring}
@@ -222,8 +266,10 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                   />
                 </div>
                 {isRecurring && (
-                  <div className="grid gap-2">
-                    <Label htmlFor="meeting-recurring-weeks">Number of weeks</Label>
+                  <div className="grid gap-2 pl-11">
+                    <Label htmlFor="meeting-recurring-weeks" className="text-xs">
+                      Number of weekly occurrences (2–12)
+                    </Label>
                     <Input
                       id="meeting-recurring-weeks"
                       type="number"
@@ -233,6 +279,7 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
                       value={recurringWeeks}
                       onChange={(event) => setRecurringWeeks(event.target.value)}
                       disabled={isLoading}
+                      className="w-32 tabular-nums"
                       required
                     />
                   </div>
@@ -251,7 +298,12 @@ export function ScheduleMeetingModal({ onScheduled }: ScheduleMeetingModalProps)
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={isLoading}>
+              <Button
+                type="submit"
+                disabled={isLoading}
+                className="bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                {isLoading && <LoaderCircle className="size-4 animate-spin" />}
                 {isLoading ? 'Scheduling…' : 'Schedule Meeting'}
               </Button>
             </DialogFooter>

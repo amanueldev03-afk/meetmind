@@ -125,11 +125,13 @@ export function GroupSettingsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <p className="text-sm text-muted-foreground">Workspace administration</p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">{selectedGroup.title}</h1>
+        <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+          Workspace Administration
+        </p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">{selectedGroup.title}</h1>
       </div>
 
-      <Card>
+      <Card className="border-slate-200/80 shadow-xs dark:border-zinc-800">
         <CardHeader>
           <CardTitle>Data retention</CardTitle>
           <CardDescription>Choose how many days meeting data is retained for this group.</CardDescription>
@@ -149,7 +151,11 @@ export function GroupSettingsPage() {
                 onChange={(event) => setRetentionDays(Number(event.target.value))}
               />
             </div>
-            <Button type="submit" disabled={savingSettings}>
+            <Button
+              type="submit"
+              disabled={savingSettings}
+              className="bg-indigo-600 text-white shadow-xs hover:bg-indigo-700"
+            >
               {savingSettings ? <LoaderCircle className="animate-spin" /> : <Save />}
               Save settings
             </Button>
@@ -157,9 +163,11 @@ export function GroupSettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="border-slate-200/80 shadow-xs dark:border-zinc-800">
         <CardHeader>
-          <CardTitle>Members <span className="ml-1 text-muted-foreground">({members.length})</span></CardTitle>
+          <CardTitle>
+            Members <span className="ml-1 tabular-nums text-muted-foreground">({members.length})</span>
+          </CardTitle>
           <CardDescription>People who currently belong to this Telegram group.</CardDescription>
         </CardHeader>
         <CardContent>
