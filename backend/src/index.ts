@@ -1,18 +1,20 @@
-import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
-import { webhookCallback } from 'grammy';
+import { env } from './config/env.js';
 import healthRoutes from './health/health.routes.js';
+import { arcjetMiddleware } from './middleware/arcjet.middleware.js';
 import { globalErrorHandler } from './middleware/error.middleware.js';
 import adminRoutes from './modules/admin/admin.routes.js';
 import authRoutes from './modules/auth/auth.routes.js';
-import groupRoutes from './modules/groups/groups.routes.js';
-import meetingRoutes from './modules/meetings/meetings.routes.js';
 import fileRoutes from './modules/files/files.routes.js';
+import groupRoutes from './modules/groups/groups.routes.js';
 import intelligenceRoutes from './modules/intelligence/intelligence.routes.js';
-import liveKitWebhookRoutes from './modules/webhooks/webhooks.routes.js';
+import meetingRoutes from './modules/meetings/meetings.routes.js';
+import webhookRoutes from './modules/webhooks/webhooks.routes.js';
 import {
+  TELEGRAM_ALLOWED_UPDATES,
   bot,
+  buildTelegramWebhookEndpoint,
   initializeTelegramBot,
   stopTelegramBotInitialization,
 } from './services/telegram.service.js';
@@ -20,51 +22,18 @@ import { startReminderScheduler, stopReminderScheduler } from './workers/reminde
 import { startRetentionWorker, stopRetentionWorker } from './workers/retention.worker.js';
 
 const app = express();
-const port = Number(process.env.PORT ?? 3000);
-const isProduction = process.env.NODE_ENV === 'production';
-const telegramWebhookUrl = process.env.TELEGRAM_WEBHOOK_URL;
-const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-const telegramAllowedUpdates = [
-  'message',
-  'chat_member',
-  'my_chat_member',
-  'callback_query',
-] as const;
+const port = env.PORT;
+const isProduction = env.NODE_ENV === 'production';
+const telegramWebhookUrl = env.TELEGRAM_WEBHOOK_URL;
+const telegramWebhookSecret = env.TELEGRAM_WEBHOOK_SECRET;
 const initialTelegramRetryDelayMs = 5_000;
 const maximumTelegramRetryDelayMs = 60_000;
 
-if (!Number.isInteger(port) || port <= 0) {
-  throw new Error('PORT must be a positive integer.');
-}
-
-if (isProduction) {
-  if (!telegramWebhookUrl || !telegramWebhookSecret) {
-    throw new Error(
-      'TELEGRAM_WEBHOOK_URL and TELEGRAM_WEBHOOK_SECRET must be set in production.',
-    );
-  }
-  if (
-    !telegramWebhookSecret.match(/^[A-Za-z0-9_-]{1,256}$/) ||
-    !telegramWebhookUrl.startsWith('https://')
-  ) {
-    throw new Error('Telegram webhook URL must use HTTPS and its secret must be valid.');
-  }
-}
-
 app.use(cors());
-app.use(
-  '/api/webhooks/livekit',
-  express.raw({ type: 'application/webhook+json' }),
-  liveKitWebhookRoutes,
-);
+app.use('/api/webhooks', webhookRoutes);
 app.use(express.json());
-if (isProduction && telegramWebhookSecret) {
-  app.post(
-    '/api/webhooks/telegram',
-    webhookCallback(bot, 'express', { secretToken: telegramWebhookSecret }),
-  );
-}
 app.use('/health', healthRoutes);
+app.use(arcjetMiddleware);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/groups', groupRoutes);
@@ -102,7 +71,7 @@ async function startTelegramLongPolling(): Promise<void> {
     try {
       await initializeTelegramBot();
       await bot.start({
-        allowed_updates: [...telegramAllowedUpdates],
+        allowed_updates: [...TELEGRAM_ALLOWED_UPDATES],
       });
       return;
     } catch (error) {
@@ -130,11 +99,15 @@ async function startTelegramLongPolling(): Promise<void> {
   }
 }
 
-if (isProduction && telegramWebhookUrl && telegramWebhookSecret) {
+if (isProduction && telegramWebhookUrl) {
+  const webhookEndpoint = buildTelegramWebhookEndpoint(telegramWebhookUrl);
   void bot.api
-    .setWebhook(telegramWebhookUrl, {
+    .setWebhook(webhookEndpoint, {
       secret_token: telegramWebhookSecret,
-      allowed_updates: [...telegramAllowedUpdates],
+      allowed_updates: [...TELEGRAM_ALLOWED_UPDATES],
+    })
+    .then(() => {
+      console.log(`Telegram webhook configured at ${webhookEndpoint}.`);
     })
     .catch((error: unknown) => {
       console.error('Telegram webhook setup failed:', error);
