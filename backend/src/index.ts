@@ -3,6 +3,8 @@ import cors from 'cors';
 import express from 'express';
 import { webhookCallback } from 'grammy';
 import healthRoutes from './health/health.routes.js';
+import { globalErrorHandler } from './middleware/error.middleware.js';
+import adminRoutes from './modules/admin/admin.routes.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import groupRoutes from './modules/groups/groups.routes.js';
 import meetingRoutes from './modules/meetings/meetings.routes.js';
@@ -15,6 +17,7 @@ import {
   stopTelegramBotInitialization,
 } from './services/telegram.service.js';
 import { startReminderScheduler, stopReminderScheduler } from './workers/reminder.worker.js';
+import { startRetentionWorker, stopRetentionWorker } from './workers/retention.worker.js';
 
 const app = express();
 const port = Number(process.env.PORT ?? 3000);
@@ -63,12 +66,15 @@ if (isProduction && telegramWebhookSecret) {
 }
 app.use('/health', healthRoutes);
 app.use('/api/auth', authRoutes);
+app.use('/api/admin', adminRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api', intelligenceRoutes);
 app.use('/api/meetings', meetingRoutes);
 app.use('/api/files', fileRoutes);
+app.use(globalErrorHandler);
 
 startReminderScheduler();
+startRetentionWorker();
 
 const server = app.listen(port, () => {
   console.log(`MeetMind API listening on port ${port}.`);
@@ -79,6 +85,7 @@ let shuttingDown = false;
 server.once('close', () => {
   shuttingDown = true;
   stopReminderScheduler();
+  stopRetentionWorker();
   stopTelegramBotInitialization();
   void bot.stop().catch((error: unknown) => {
     console.error(
@@ -132,6 +139,7 @@ if (isProduction && telegramWebhookUrl && telegramWebhookSecret) {
     .catch((error: unknown) => {
       console.error('Telegram webhook setup failed:', error);
       stopReminderScheduler();
+      stopRetentionWorker();
       process.exitCode = 1;
       server.close();
     });

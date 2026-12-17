@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { auditLogs } from '../../db/schema/audit.schema.js';
 import { groupMemberships, telegramGroups, users } from '../../db/schema/users.schema.js';
@@ -142,4 +142,31 @@ export async function updateMemberRole(req: Request, res: Response): Promise<voi
   });
 
   res.json({ membership });
+}
+
+export async function listGroupAuditLogs(req: Request, res: Response): Promise<void> {
+  const parsedParams = groupParamsSchema.safeParse(req.params);
+  if (!parsedParams.success) {
+    res.status(400).json({ error: 'Invalid group ID.' });
+    return;
+  }
+
+  const logs = await db
+    .select({
+      id: auditLogs.id,
+      groupId: auditLogs.groupId,
+      actorId: auditLogs.actorId,
+      action: auditLogs.action,
+      metadata: auditLogs.metadata,
+      createdAt: auditLogs.createdAt,
+      actorDisplayName: users.displayName,
+      actorTelegramUsername: users.telegramUsername,
+    })
+    .from(auditLogs)
+    .leftJoin(users, eq(auditLogs.actorId, users.id))
+    .where(eq(auditLogs.groupId, parsedParams.data.groupId))
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(100);
+
+  res.json({ auditLogs: logs });
 }

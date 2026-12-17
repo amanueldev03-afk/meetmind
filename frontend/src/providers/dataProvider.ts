@@ -15,6 +15,9 @@ import type {
 import axios from 'axios';
 import {
   apiClient,
+  type AdminGroupRecord,
+  type AdminUserRecord,
+  type AuditLogRecord,
   type GroupMember,
   type MeetingAttendanceRecord,
   type MeetingRecord,
@@ -97,6 +100,33 @@ export const dataProvider: DataProvider = {
       return {
         data: response.data.attendance as unknown as TData[],
         total: response.data.attendance.length,
+      };
+    }
+
+    if (resource === 'auditLogs') {
+      const groupId = groupIdFromMeta(meta);
+      const response = await apiClient.get<{ auditLogs: AuditLogRecord[] }>(
+        `/api/groups/${encodeURIComponent(groupId)}/audit-logs`,
+      );
+      return {
+        data: response.data.auditLogs as unknown as TData[],
+        total: response.data.auditLogs.length,
+      };
+    }
+
+    if (resource === 'adminGroups') {
+      const response = await apiClient.get<{ groups: AdminGroupRecord[] }>('/api/admin/groups');
+      return {
+        data: response.data.groups as unknown as TData[],
+        total: response.data.groups.length,
+      };
+    }
+
+    if (resource === 'adminUsers') {
+      const response = await apiClient.get<{ users: AdminUserRecord[] }>('/api/admin/users');
+      return {
+        data: response.data.users as unknown as TData[],
+        total: response.data.users.length,
       };
     }
 

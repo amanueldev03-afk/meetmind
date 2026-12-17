@@ -29,6 +29,7 @@ function getRouteLabel(pathname: string): string {
     return 'Action Items';
   }
   if (pathname.startsWith('/group-settings')) return 'Group Settings';
+  if (pathname.startsWith('/audit-logs')) return 'Audit Logs';
   if (pathname.startsWith('/admin')) return 'System Admin';
   return 'Workspace';
 }

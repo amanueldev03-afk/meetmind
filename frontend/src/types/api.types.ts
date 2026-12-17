@@ -148,6 +148,49 @@ export interface ActionItemRecord {
   updatedAt: string;
 }
 
+export interface AuditLogRecord {
+  id: string;
+  groupId: string | null;
+  actorId: string | null;
+  action: string;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+  actorDisplayName: string | null;
+  actorTelegramUsername: string | null;
+}
+
+export interface AdminOverview {
+  totalUsers: number;
+  totalGroups: number;
+  totalMeetings: number;
+  totalAiMinutesUsed: number;
+}
+
+export interface AdminGroupRecord {
+  id: string;
+  telegramGroupId: string;
+  title: string;
+  retentionDays: number;
+  monthlyAiQuotaMinutes: number;
+  usedAiMinutes: number;
+  isSuspended: boolean;
+  createdAt: string;
+  memberCount: number;
+  ownerId: string | null;
+  ownerDisplayName: string | null;
+  ownerTelegramUsername: string | null;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  displayName: string;
+  telegramUserId: string | null;
+  telegramUsername: string | null;
+  isSystemAdmin: boolean;
+  isBanned: boolean;
+  createdAt: string;
+}
+
 export interface AuthIdentity {
   user: UserProfile;
   memberships: GroupMembership[];

@@ -41,6 +41,8 @@ import { Button } from './components/ui/button';
 import { Toaster } from './components/ui/sonner';
 import { TooltipProvider } from './components/ui/tooltip';
 import { LoginPage } from './features/auth/LoginPage';
+import { AdminDashboardPage } from './features/admin-console/AdminDashboardPage';
+import { AuditLogsPage } from './features/group-settings/AuditLogsPage';
 import { GroupSettingsPage } from './features/group-settings/GroupSettingsPage';
 import { MeetingsListPage } from './features/meeting-hub/MeetingsListPage';
 import { MeetingSummaryPage } from './features/ai-workspace/MeetingSummaryPage';
@@ -220,16 +222,6 @@ function DashboardPage() {
   );
 }
 
-function PlaceholderPage({ title, description }: { title: string; description: string }) {
-  return (
-    <section className="rounded-xl border bg-card p-8">
-      <p className="text-sm text-muted-foreground">Workspace</p>
-      <h1 className="mt-1 text-2xl font-semibold">{title}</h1>
-      <p className="mt-2 text-sm text-muted-foreground">{description}</p>
-    </section>
-  );
-}
-
 function GroupSettingsAccess() {
   const { selectedGroupId } = useGroupContext();
 
@@ -241,6 +233,21 @@ function GroupSettingsAccess() {
       fallback={<Navigate to="/" replace />}
     >
       <GroupSettingsPage />
+    </CanAccess>
+  );
+}
+
+function AuditLogsAccess() {
+  const { selectedGroupId } = useGroupContext();
+
+  return (
+    <CanAccess
+      resource="auditLogs"
+      action="list"
+      params={{ groupId: selectedGroupId ?? '' }}
+      fallback={<Navigate to="/" replace />}
+    >
+      <AuditLogsPage />
     </CanAccess>
   );
 }
@@ -536,6 +543,7 @@ export default function App() {
           resources={[
             { name: 'groups', list: '/' },
             { name: 'groupMembers', list: '/group-settings' },
+            { name: 'auditLogs', list: '/audit-logs' },
             { name: 'meetings', list: '/meetings' },
             { name: 'actionItems', list: '/tasks' },
             { name: 'systemAdmin', list: '/admin' },
@@ -585,13 +593,14 @@ export default function App() {
                 element={<GroupSettingsAccess />}
               />
               <Route
+                path="audit-logs"
+                element={<AuditLogsAccess />}
+              />
+              <Route
                 path="admin"
                 element={
                   <CanAccess resource="systemAdmin" action="list" fallback={<Navigate to="/" replace />}>
-                    <PlaceholderPage
-                      title="System admin console"
-                      description="System-wide administration tools."
-                    />
+                    <AdminDashboardPage />
                   </CanAccess>
                 }
               />
