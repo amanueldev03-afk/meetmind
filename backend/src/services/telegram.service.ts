@@ -24,6 +24,20 @@ type TelegramMemberUser = {
   username?: string;
 };
 
+export const TELEGRAM_ALLOWED_UPDATES = [
+  'message',
+  'callback_query',
+  'chat_member',
+  'my_chat_member',
+] as const;
+
+export function buildTelegramWebhookEndpoint(baseOrFullUrl: string): string {
+  const trimmed = baseOrFullUrl.trim().replace(/\/+$/, '');
+  return trimmed.endsWith('/api/webhooks/telegram')
+    ? trimmed
+    : `${trimmed}/api/webhooks/telegram`;
+}
+
 const token = process.env.TELEGRAM_BOT_TOKEN;
 
 if (!token) {
